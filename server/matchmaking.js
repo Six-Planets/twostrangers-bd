@@ -44,9 +44,10 @@ export function computeCompatibility(userA, userB) {
 
 export class MatchmakingManager {
   constructor() {
-    // Array of waiting queue entries: { socketId, userId, mode, region, genderFilter, country, joinedAt }
+    // Waiting queue entries:
+    // { socketId, userId, mode, region, genderFilter, country, greeting, paidPriority, paidTier, earnerOptIn, joinedAt }
     this.queue = [];
-    this.pendingFriendInvites = new Map(); // inviteId -> { fromUserId, toUserId, friendCode, createdAt }
+    this.pendingFriendInvites = new Map();
   }
 
   removeUser(userId) {
@@ -61,55 +62,96 @@ export class MatchmakingManager {
     return this.queue.length;
   }
 
+  countAvailablePaidEarners(region = 'worldwide') {
+    return this.queue.filter((e) => {
+      if (e.mode !== 'meetngreet' || !e.earnerOptIn) return false;
+      if (region === 'bangladesh' && e.country !== 'BD') return false;
+      return true;
+    }).length;
+  }
+
   findMatch(candidate) {
-    // Prevent duplicate entry
     this.removeUser(candidate.userId);
 
     const candidateUser = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(candidate.userId));
+    const isVerifiedMode =
+      candidate.mode === 'truelove' || candidate.mode === 'meetngreet' || candidate.mode === 'matrimonial';
 
-    const isVerifiedMode = candidate.mode === 'truelove' || candidate.mode === 'meetngreet' || candidate.mode === 'matrimonial';
     if (isVerifiedMode && !candidateUser?.is_verified) {
       return { error: 'Account verification is necessary for the safety/security of users on 2 strangers' };
     }
 
-    for (let i = 0; i < this.queue.length; i++) {
+    const candGender = candidateUser?.verified_gender || null;
+
+    // For Paid Priority male users, prefer Paid Earner female users first
+    const orderedIndices = this.queue.map((_, i) => i);
+    if (candidate.mode === 'meetngreet' && candidate.paidPriority) {
+      orderedIndices.sort((ia, ib) => {
+        const ea = this.queue[ia].earnerOptIn ? 0 : 1;
+        const eb = this.queue[ib].earnerOptIn ? 0 : 1;
+        return ea - eb;
+      });
+    }
+
+    for (const i of orderedIndices) {
       const peer = this.queue[i];
       if (peer.userId === candidate.userId) continue;
       if (peer.mode !== candidate.mode) continue;
 
-      // Region compatibility:
-      // If either wants 'bangladesh', both must be in 'BD' (or compatible)
       if (candidate.region === 'bangladesh' && peer.country !== 'BD') continue;
       if (peer.region === 'bangladesh' && candidate.country !== 'BD') continue;
-
-      // Block check
       if (isBlockedBetween(candidate.userId, peer.userId)) continue;
 
-      // Verified modes filtering
       const peerUser = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(peer.userId));
       if (isVerifiedMode) {
         if (!peerUser?.is_verified) continue;
 
-        const candGender = candidateUser?.verified_gender;
-        const peerGender = peerUser?.verified_gender;
+        const peerGender = peerUser?.verified_gender || null;
 
-        if (candidate.genderFilter === 'opposite' && candGender && peerGender) {
-          if (candGender === peerGender) continue;
+        // Gender preference enforcement (both sides must agree!)
+        if (candidate.genderFilter === 'opposite' && candGender && peerGender && candGender === peerGender) {
+          continue;
         }
-        if (peer.genderFilter === 'opposite' && candGender && peerGender) {
-          if (candGender === peerGender) continue;
+        if (peer.genderFilter === 'opposite' && candGender && peerGender && candGender === peerGender) {
+          continue;
         }
         if (candidate.genderFilter === 'female' && peerGender !== 'female') continue;
         if (candidate.genderFilter === 'male' && peerGender !== 'male') continue;
         if (peer.genderFilter === 'female' && candGender !== 'female') continue;
         if (peer.genderFilter === 'male' && candGender !== 'male') continue;
+
+        // Meet n Greet Paid vs Free Queue matching:
+        // Female user with earnerOptIn=true ONLY matches with Male user who enabled paidPriority=true!
+        if (candidate.mode === 'meetngreet') {
+          if (candidate.earnerOptIn && !peer.paidPriority) continue;
+          if (peer.earnerOptIn && !candidate.paidPriority) continue;
+        }
       }
 
-      // Match found! Remove peer from queue
+      // Match found!
       this.queue.splice(i, 1);
 
+      let isPaid = false;
+      let payerUserId = null;
+      let earnerUserId = null;
+      let paidTier = null;
+
+      if (candidate.mode === 'meetngreet') {
+        if (candidate.paidPriority && peer.earnerOptIn) {
+          isPaid = true;
+          payerUserId = candidate.userId;
+          earnerUserId = peer.userId;
+          paidTier = candidate.paidTier || 'text';
+        } else if (peer.paidPriority && candidate.earnerOptIn) {
+          isPaid = true;
+          payerUserId = peer.userId;
+          earnerUserId = candidate.userId;
+          paidTier = peer.paidTier || 'text';
+        }
+      }
+
       let compat = null;
-      if (candidate.mode === 'truelove' || candidate.mode === 'matrimonial') {
+      if (candidate.mode === 'truelove') {
         compat = computeCompatibility(candidateUser, peerUser);
       }
 
@@ -119,22 +161,56 @@ export class MatchmakingManager {
         peerUser,
         candidateUser,
         compatibility: compat,
+        isPaid,
+        payerUserId,
+        earnerUserId,
+        paidTier,
       };
     }
 
-    // No match right now; push to queue
     this.queue.push(candidate);
-    return { matched: false };
+    return {
+      matched: false,
+      availablePaidEarners:
+        candidate.mode === 'meetngreet' ? this.countAvailablePaidEarners(candidate.region) : 0,
+    };
   }
 
-  createSession({ mode, region, userAId, userBId, countryA, countryB, compatibilityScore }) {
+  createSession({
+    mode,
+    region,
+    userAId,
+    userBId,
+    countryA,
+    countryB,
+    compatibilityScore,
+    isPaid = false,
+    payerUserId = null,
+    earnerUserId = null,
+    paidTier = null,
+  }) {
     const id = uuidv4();
     const now = new Date().toISOString();
     db.prepare(
       `INSERT INTO chat_sessions (
-        id, mode, region, user_a_id, user_b_id, user_a_country, user_b_country, compatibility_score, started_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, mode, region, userAId, userBId, countryA || 'BD', countryB || 'BD', compatibilityScore || null, now);
+        id, mode, region, user_a_id, user_b_id, user_a_country, user_b_country,
+        compatibility_score, is_paid, payer_user_id, earner_user_id, paid_tier, started_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      mode,
+      region,
+      userAId,
+      userBId,
+      countryA || 'BD',
+      countryB || 'BD',
+      compatibilityScore || null,
+      isPaid ? 1 : 0,
+      payerUserId,
+      earnerUserId,
+      paidTier,
+      now
+    );
     return id;
   }
 }

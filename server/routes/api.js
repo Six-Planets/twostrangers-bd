@@ -345,14 +345,8 @@ export function createApiRouter() {
       `UPDATE verifications SET status = 'verified', token_used = 1 WHERE id = ?`
     ).run(verif.id);
 
-    let bonusCredited = 0;
-    if (verif.detected_gender === 'female' && (!user.is_verified || user.is_temp_verified)) {
-      bonusCredited = 25.0;
-      db.prepare(
-        `INSERT INTO earnings_ledger (id, user_id, type, amount_bdt, description, status, created_at)
-         VALUES (?, ?, 'truelove_bonus', ?, 'Welcome Bonus: Verified Female Chat-to-Earn Unlocked', 'credited', ?)`
-      ).run(uuidv4(), deviceId, bonusCredited, now);
-    }
+    // Realistic economy: earnings come strictly from Paid Meet n Greet token sessions (70% Female / 30% App Profit)
+    const bonusCredited = 0;
 
     db.prepare(
       `UPDATE users
@@ -652,6 +646,550 @@ export function createApiRouter() {
     res.json({ ok: true, id });
   });
 
+  // =========================================================================
+  // MEET N GREET TOKEN ECONOMY (1 Token = ৳1 BDT | 70% Female / 30% App Profit)
+  // =========================================================================
+  const TOKEN_PACKAGES = [
+    { id: 'starter', name: 'Starter Pack', tokens: 50, priceBdt: 50, badge: 'Try Priority' },
+    { id: 'popular', name: 'Popular Pack', tokens: 150, priceBdt: 140, badge: 'Best Value' },
+    { id: 'vip', name: 'VIP Pack', tokens: 500, priceBdt: 450, badge: 'Save ৳50' },
+  ];
+
+  const MEET_RATES = {
+    textUnlock: 10,
+    voiceMessage: 5,
+    mediaShare: 5,
+    voiceCallPerMin: 15,
+    videoCallPerMin: 25,
+    femaleSharePct: 70,
+    platformProfitPct: 30,
+  };
+
+  router.get('/tokens/packages', (_req, res) => {
+    res.json({ packages: TOKEN_PACKAGES, rates: MEET_RATES });
+  });
+
+  router.get('/tokens/:deviceId', (req, res) => {
+    const user = getOrCreateUser(req.params.deviceId);
+    const ledger = toPlainList(
+      db
+        .prepare(`SELECT * FROM token_ledger WHERE user_id = ? ORDER BY created_at DESC LIMIT 40`)
+        .all(req.params.deviceId)
+    );
+    const purchases = toPlainList(
+      db
+        .prepare(`SELECT * FROM token_purchases WHERE user_id = ? ORDER BY created_at DESC LIMIT 20`)
+        .all(req.params.deviceId)
+    );
+    res.json({
+      tokenBalance: Number(user.token_balance || 0),
+      packages: TOKEN_PACKAGES,
+      rates: MEET_RATES,
+      ledger,
+      purchases,
+    });
+  });
+
+  router.post('/tokens/purchase', (req, res) => {
+    const { deviceId, packageId, paymentMethod = 'bkash', senderNumber, trxId } = req.body || {};
+    if (!deviceId || !packageId) {
+      return res.status(400).json({ error: 'deviceId and packageId are required.' });
+    }
+    const pkg = TOKEN_PACKAGES.find((p) => p.id === packageId);
+    if (!pkg) return res.status(400).json({ error: 'Invalid token package.' });
+
+    const user = getOrCreateUser(deviceId);
+    if (!user.is_verified) {
+      return res.status(403).json({
+        error: 'Account verification is necessary for the safety/security of users on 2 strangers',
+      });
+    }
+
+    const cleanSender = String(senderNumber || '').trim();
+    const cleanTrx = String(trxId || '').trim();
+    if (cleanSender.replace(/\D/g, '').length < 10) {
+      return res.status(400).json({ error: 'Enter your valid bKash/Nagad/Rocket number (e.g. 01XXXXXXXXX).' });
+    }
+    if (cleanTrx.length < 4) {
+      return res.status(400).json({ error: 'Enter your payment Transaction ID (TrxID).' });
+    }
+
+    const now = new Date().toISOString();
+    const purchaseId = uuidv4();
+    db.prepare(
+      `INSERT INTO token_purchases (
+        id, user_id, package_id, tokens, price_bdt, payment_method, sender_number, trx_id, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'credited', ?)`
+    ).run(
+      purchaseId,
+      deviceId,
+      pkg.id,
+      pkg.tokens,
+      pkg.priceBdt,
+      String(paymentMethod).toLowerCase(),
+      cleanSender,
+      cleanTrx,
+      now
+    );
+
+    db.prepare(
+      `UPDATE users SET token_balance = COALESCE(token_balance, 0) + ? WHERE id = ?`
+    ).run(pkg.tokens, deviceId);
+
+    db.prepare(
+      `INSERT INTO token_ledger (
+        id, user_id, type, tokens_delta, amount_bdt, description, created_at
+      ) VALUES (?, ?, 'purchase', ?, ?, ?, ?)`
+    ).run(
+      uuidv4(),
+      deviceId,
+      pkg.tokens,
+      pkg.priceBdt,
+      `Purchased ${pkg.name} (${pkg.tokens} Tokens) via ${String(paymentMethod).toUpperCase()} (${cleanTrx})`,
+      now
+    );
+
+    const updated = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(deviceId));
+    res.json({
+      ok: true,
+      purchaseId,
+      tokensAdded: pkg.tokens,
+      user: formatUserPublic(updated),
+      message: `${pkg.tokens} Tokens credited to your account!`,
+    });
+  });
+
+  // Save Meet n Greet greeting opener & Female Paid Chat-to-Earn toggle
+  router.put('/meetngreet/settings', (req, res) => {
+    const { deviceId, meetGreeting, paidEarnEnabled } = req.body || {};
+    if (!deviceId) return res.status(400).json({ error: 'deviceId is required' });
+    const user = getOrCreateUser(deviceId);
+    if (!user.is_verified) {
+      return res.status(403).json({
+        error: 'Account verification is necessary for the safety/security of users on 2 strangers',
+      });
+    }
+
+    const cleanGreeting =
+      typeof meetGreeting === 'string' ? meetGreeting.trim().slice(0, 180) : user.meet_greeting || '';
+    const canEarn = user.verified_gender === 'female' ? (paidEarnEnabled ? 1 : 0) : 0;
+
+    db.prepare(`UPDATE users SET meet_greeting = ?, paid_earn_enabled = ? WHERE id = ?`).run(
+      cleanGreeting,
+      canEarn,
+      deviceId
+    );
+    const updated = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(deviceId));
+    res.json({ ok: true, user: formatUserPublic(updated) });
+  });
+
+  // =========================================================================
+  // REAL MATRIMONIAL CV / BIODATA MATCHMAKING PORTAL (পাত্র-পাত্রী খোঁজা)
+  // =========================================================================
+  function computeMatrimonialMatchScore(myCv, otherCv) {
+    let score = 0;
+    const reasons = [];
+
+    // 1. Age compatibility (30 pts)
+    const myAgeOk =
+      otherCv.age >= (myCv.partner_age_min || 18) && otherCv.age <= (myCv.partner_age_max || 45);
+    const theirAgeOk =
+      myCv.age >= (otherCv.partner_age_min || 18) && myCv.age <= (otherCv.partner_age_max || 45);
+    if (myAgeOk && theirAgeOk) {
+      score += 30;
+      reasons.push('Ideal age match');
+    } else if (myAgeOk || theirAgeOk) {
+      score += 18;
+      reasons.push('Close age preference');
+    } else {
+      score += 8;
+    }
+
+    // 2. Religion compatibility (25 pts)
+    if (
+      myCv.religion &&
+      otherCv.religion &&
+      myCv.religion.toLowerCase() === otherCv.religion.toLowerCase()
+    ) {
+      score += 25;
+      reasons.push(`Same religion (${otherCv.religion})`);
+    } else {
+      score += 6;
+    }
+
+    // 3. Division / City compatibility (20 pts)
+    const wantDiv = (myCv.partner_division || 'Any').toLowerCase();
+    const otherDiv = (otherCv.division || '').toLowerCase();
+    if (wantDiv === 'any' || wantDiv === otherDiv) {
+      score += 20;
+      reasons.push(`Preferred location (${otherCv.division || 'BD'})`);
+    } else if (myCv.division && myCv.division.toLowerCase() === otherDiv) {
+      score += 18;
+      reasons.push(`Same division (${otherCv.division})`);
+    } else {
+      score += 9;
+    }
+
+    // 4. Education & Career alignment (15 pts)
+    if (otherCv.education && otherCv.profession) {
+      score += 15;
+      reasons.push('Verified education & career');
+    } else if (otherCv.education || otherCv.profession) {
+      score += 10;
+    }
+
+    // 5. Verified Complete Biodata bonus (10 pts)
+    if (otherCv.family_info && otherCv.about) {
+      score += 10;
+      reasons.push('Complete verified biodata');
+    } else {
+      score += 6;
+    }
+
+    return { score: Math.min(99, Math.max(45, Math.round(score))), reasons };
+  }
+
+  router.get('/matrimonial/me/:deviceId', (req, res) => {
+    const profile = toPlain(
+      db.prepare('SELECT * FROM matrimonial_profiles WHERE user_id = ?').get(req.params.deviceId)
+    );
+    res.json({ profile });
+  });
+
+  router.put('/matrimonial/profile', (req, res) => {
+    const {
+      deviceId,
+      fullName,
+      gender,
+      age,
+      height,
+      maritalStatus = 'Unmarried',
+      religion = 'Islam',
+      division = 'Dhaka',
+      city = '',
+      education = '',
+      profession = '',
+      incomeRange = '',
+      familyInfo = '',
+      about = '',
+      partnerAgeMin = 18,
+      partnerAgeMax = 35,
+      partnerDivision = 'Any',
+      partnerExpectations = '',
+      photoDataUrl,
+    } = req.body || {};
+
+    if (!deviceId) return res.status(400).json({ error: 'deviceId is required' });
+    const user = getOrCreateUser(deviceId);
+    if (!user.is_verified) {
+      return res.status(403).json({
+        error: 'Account verification is necessary for the safety/security of users on 2 strangers',
+      });
+    }
+
+    const cleanName = String(fullName || '').trim();
+    const cleanAge = Math.max(18, Math.min(75, Math.round(Number(age || 23))));
+    if (cleanName.length < 2) {
+      return res.status(400).json({ error: 'Please enter your full name for your Matrimonial CV.' });
+    }
+
+    // Use verified gender (allow override only in 1010 temp session for owner testing)
+    const finalGender =
+      user.is_temp_verified && (gender === 'male' || gender === 'female')
+        ? gender
+        : user.verified_gender === 'female'
+          ? 'female'
+          : 'male';
+
+    const existing = toPlain(
+      db.prepare('SELECT photo_url, created_at FROM matrimonial_profiles WHERE user_id = ?').get(deviceId)
+    );
+    let photoUrl = existing?.photo_url || null;
+    if (photoDataUrl && typeof photoDataUrl === 'string' && photoDataUrl.startsWith('data:image/')) {
+      photoUrl = saveBase64Image(photoDataUrl, `cv-${deviceId.slice(0, 10)}`) || photoUrl;
+    }
+
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO matrimonial_profiles (
+        user_id, full_name, gender, age, height, marital_status, religion, division, city,
+        education, profession, income_range, family_info, about,
+        partner_age_min, partner_age_max, partner_division, partner_expectations,
+        photo_url, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        full_name = excluded.full_name,
+        gender = excluded.gender,
+        age = excluded.age,
+        height = excluded.height,
+        marital_status = excluded.marital_status,
+        religion = excluded.religion,
+        division = excluded.division,
+        city = excluded.city,
+        education = excluded.education,
+        profession = excluded.profession,
+        income_range = excluded.income_range,
+        family_info = excluded.family_info,
+        about = excluded.about,
+        partner_age_min = excluded.partner_age_min,
+        partner_age_max = excluded.partner_age_max,
+        partner_division = excluded.partner_division,
+        partner_expectations = excluded.partner_expectations,
+        photo_url = excluded.photo_url,
+        is_active = 1,
+        updated_at = excluded.updated_at`
+    ).run(
+      deviceId,
+      cleanName.slice(0, 64),
+      finalGender,
+      cleanAge,
+      String(height || '').slice(0, 24),
+      String(maritalStatus || 'Unmarried').slice(0, 32),
+      String(religion || 'Islam').slice(0, 32),
+      String(division || 'Dhaka').slice(0, 32),
+      String(city || '').slice(0, 48),
+      String(education || '').slice(0, 140),
+      String(profession || '').slice(0, 120),
+      String(incomeRange || '').slice(0, 64),
+      String(familyInfo || '').slice(0, 360),
+      String(about || '').slice(0, 500),
+      Math.max(18, Math.min(70, Number(partnerAgeMin || 18))),
+      Math.max(18, Math.min(75, Number(partnerAgeMax || 35))),
+      String(partnerDivision || 'Any').slice(0, 32),
+      String(partnerExpectations || '').slice(0, 360),
+      photoUrl,
+      existing?.created_at || now,
+      now
+    );
+
+    const saved = toPlain(db.prepare('SELECT * FROM matrimonial_profiles WHERE user_id = ?').get(deviceId));
+    res.json({ ok: true, profile: saved });
+  });
+
+  router.get('/matrimonial/matches/:deviceId', (req, res) => {
+    const { deviceId } = req.params;
+    const { division, religion, minAge, maxAge, q } = req.query;
+    const user = getOrCreateUser(deviceId);
+    if (!user.is_verified) {
+      return res.status(403).json({
+        error: 'Account verification is necessary for the safety/security of users on 2 strangers',
+      });
+    }
+
+    const myCv = toPlain(
+      db.prepare('SELECT * FROM matrimonial_profiles WHERE user_id = ?').get(deviceId)
+    );
+    const myGender = myCv?.gender || user.verified_gender || 'male';
+    const targetGender = myGender === 'female' ? 'male' : 'female';
+
+    let rows = toPlainList(
+      db
+        .prepare(
+          `SELECT mp.* FROM matrimonial_profiles mp
+           WHERE mp.is_active = 1 AND mp.user_id != ? AND mp.gender = ?
+           ORDER BY mp.updated_at DESC LIMIT 80`
+        )
+        .all(deviceId, targetGender)
+    );
+
+    if (division && division !== 'Any') {
+      rows = rows.filter((r) => (r.division || '').toLowerCase() === String(division).toLowerCase());
+    }
+    if (religion && religion !== 'Any') {
+      rows = rows.filter((r) => (r.religion || '').toLowerCase() === String(religion).toLowerCase());
+    }
+    if (minAge) rows = rows.filter((r) => r.age >= Number(minAge));
+    if (maxAge) rows = rows.filter((r) => r.age <= Number(maxAge));
+    if (q && String(q).trim()) {
+      const needle = String(q).trim().toLowerCase();
+      rows = rows.filter((r) =>
+        `${r.full_name} ${r.education} ${r.profession} ${r.city} ${r.division} ${r.about}`
+          .toLowerCase()
+          .includes(needle)
+      );
+    }
+
+    const existingProposals = toPlainList(
+      db
+        .prepare(
+          `SELECT * FROM matrimonial_proposals WHERE from_user_id = ? OR to_user_id = ?`
+        )
+        .all(deviceId, deviceId)
+    );
+
+    const baselineCv = myCv || {
+      age: user.estimated_age || 24,
+      religion: 'Islam',
+      division: 'Dhaka',
+      partner_age_min: 18,
+      partner_age_max: 35,
+      partner_division: 'Any',
+    };
+
+    const matches = rows
+      .map((cv) => {
+        const { score, reasons } = computeMatrimonialMatchScore(baselineCv, cv);
+        const prop = existingProposals.find(
+          (p) =>
+            (p.from_user_id === deviceId && p.to_user_id === cv.user_id) ||
+            (p.to_user_id === deviceId && p.from_user_id === cv.user_id)
+        );
+        return {
+          ...cv,
+          matchScore: score,
+          matchReasons: reasons,
+          proposalStatus: prop?.status || null,
+          proposalId: prop?.id || null,
+          proposalDirection: prop
+            ? prop.from_user_id === deviceId
+              ? 'sent'
+              : 'received'
+            : null,
+          chatSessionId: prop?.chat_session_id || null,
+        };
+      })
+      .sort((a, b) => b.matchScore - a.matchScore);
+
+    res.json({ myCv, targetGender, matches });
+  });
+
+  router.post('/matrimonial/proposals', (req, res) => {
+    const { fromDeviceId, toUserId, note = '' } = req.body || {};
+    if (!fromDeviceId || !toUserId) {
+      return res.status(400).json({ error: 'fromDeviceId and toUserId are required' });
+    }
+    const sender = getOrCreateUser(fromDeviceId);
+    if (!sender.is_verified) {
+      return res.status(403).json({
+        error: 'Account verification is necessary for the safety/security of users on 2 strangers',
+      });
+    }
+
+    const myCv = toPlain(
+      db.prepare('SELECT * FROM matrimonial_profiles WHERE user_id = ?').get(fromDeviceId)
+    );
+    if (!myCv) {
+      return res.status(400).json({ error: 'Please create your Matrimonial CV first before sending proposals.' });
+    }
+    const targetCv = toPlain(
+      db.prepare('SELECT * FROM matrimonial_profiles WHERE user_id = ?').get(toUserId)
+    );
+    if (!targetCv) return res.status(404).json({ error: 'Target CV not found.' });
+
+    const existing = toPlain(
+      db
+        .prepare(
+          `SELECT * FROM matrimonial_proposals
+           WHERE (from_user_id = ? AND to_user_id = ?) OR (from_user_id = ? AND to_user_id = ?)
+           LIMIT 1`
+        )
+        .get(fromDeviceId, toUserId, toUserId, fromDeviceId)
+    );
+    if (existing) {
+      return res.json({ ok: true, proposal: existing, alreadyExists: true });
+    }
+
+    const { score } = computeMatrimonialMatchScore(myCv, targetCv);
+    const id = uuidv4();
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO matrimonial_proposals (id, from_user_id, to_user_id, match_score, note, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`
+    ).run(id, fromDeviceId, toUserId, score, String(note || '').slice(0, 280), now, now);
+
+    const created = toPlain(db.prepare('SELECT * FROM matrimonial_proposals WHERE id = ?').get(id));
+    res.json({ ok: true, proposal: created });
+  });
+
+  router.get('/matrimonial/proposals/:deviceId', (req, res) => {
+    const { deviceId } = req.params;
+    const rows = toPlainList(
+      db
+        .prepare(
+          `SELECT * FROM matrimonial_proposals
+           WHERE from_user_id = ? OR to_user_id = ?
+           ORDER BY updated_at DESC`
+        )
+        .all(deviceId, deviceId)
+    );
+
+    const enrich = (p) => {
+      const peerId = p.from_user_id === deviceId ? p.to_user_id : p.from_user_id;
+      const peerCv = toPlain(
+        db.prepare('SELECT * FROM matrimonial_profiles WHERE user_id = ?').get(peerId)
+      );
+      return { ...p, peerUserId: peerId, peerCv };
+    };
+
+    const enriched = rows.map(enrich);
+    res.json({
+      incoming: enriched.filter((p) => p.to_user_id === deviceId && p.status === 'pending'),
+      outgoing: enriched.filter((p) => p.from_user_id === deviceId && p.status === 'pending'),
+      matches: enriched.filter((p) => p.status === 'accepted'),
+    });
+  });
+
+  router.post('/matrimonial/proposals/:proposalId/respond', (req, res) => {
+    const { proposalId } = req.params;
+    const { deviceId, action } = req.body || {};
+    const prop = toPlain(
+      db.prepare('SELECT * FROM matrimonial_proposals WHERE id = ?').get(proposalId)
+    );
+    if (!prop) return res.status(404).json({ error: 'Proposal not found' });
+    if (prop.to_user_id !== deviceId) {
+      return res.status(403).json({ error: 'Only the recipient can respond to this proposal.' });
+    }
+
+    const now = new Date().toISOString();
+    if (action === 'decline') {
+      db.prepare(`UPDATE matrimonial_proposals SET status = 'declined', updated_at = ? WHERE id = ?`).run(
+        now,
+        proposalId
+      );
+      return res.json({ ok: true, status: 'declined' });
+    }
+
+    let sessionId = prop.chat_session_id;
+    if (!sessionId) {
+      sessionId = uuidv4();
+      db.prepare(
+        `INSERT INTO chat_sessions (
+          id, mode, region, user_a_id, user_b_id, user_a_country, user_b_country, compatibility_score, started_at
+        ) VALUES (?, 'matrimonial', 'bangladesh', ?, ?, 'BD', 'BD', ?, ?)`
+      ).run(sessionId, prop.from_user_id, prop.to_user_id, prop.match_score, now);
+    }
+
+    db.prepare(
+      `UPDATE matrimonial_proposals SET status = 'accepted', chat_session_id = ?, updated_at = ? WHERE id = ?`
+    ).run(sessionId, now, proposalId);
+
+    const updated = toPlain(db.prepare('SELECT * FROM matrimonial_proposals WHERE id = ?').get(proposalId));
+    res.json({ ok: true, status: 'accepted', chatSessionId: sessionId, proposal: updated });
+  });
+
+  router.get('/matrimonial/chat/:sessionId/:deviceId', (req, res) => {
+    const { sessionId, deviceId } = req.params;
+    const sess = toPlain(
+      db.prepare(`SELECT * FROM chat_sessions WHERE id = ? AND mode = 'matrimonial'`).get(sessionId)
+    );
+    if (!sess || (sess.user_a_id !== deviceId && sess.user_b_id !== deviceId)) {
+      return res.status(403).json({ error: 'Not authorized for this matrimonial chat.' });
+    }
+    const peerId = sess.user_a_id === deviceId ? sess.user_b_id : sess.user_a_id;
+    const peerCv = toPlain(
+      db.prepare('SELECT * FROM matrimonial_profiles WHERE user_id = ?').get(peerId)
+    );
+    const messages = toPlainList(
+      db
+        .prepare(
+          `SELECT id, session_id AS sessionId, sender_id AS senderId, type, filtered_content AS content, created_at AS createdAt
+           FROM messages WHERE session_id = ? ORDER BY created_at ASC`
+        )
+        .all(sessionId)
+    );
+    res.json({ session: sess, peerCv, messages });
+  });
+
   // Admin & DB Explorer endpoints
   router.get('/admin/overview', (_req, res) => {
     const counts = {
@@ -665,6 +1203,9 @@ export function createApiRouter() {
       calls: toPlain(db.prepare('SELECT COUNT(*) AS c FROM calls').get())?.c || 0,
       reports: toPlain(db.prepare('SELECT COUNT(*) AS c FROM reports').get())?.c || 0,
       totalPayoutsBdt: toPlain(db.prepare("SELECT COALESCE(SUM(total_earned_bdt), 0) AS c FROM users").get())?.c || 0,
+      platformProfitBdt: toPlain(db.prepare("SELECT COALESCE(SUM(platform_profit_bdt), 0) AS c FROM platform_revenue").get())?.c || 0,
+      grossTokenSalesBdt: toPlain(db.prepare("SELECT COALESCE(SUM(price_bdt), 0) AS c FROM token_purchases").get())?.c || 0,
+      matrimonialProfiles: toPlain(db.prepare("SELECT COUNT(*) AS c FROM matrimonial_profiles WHERE is_active = 1").get())?.c || 0,
     };
 
     const sessions = toPlainList(
@@ -694,6 +1235,18 @@ export function createApiRouter() {
       db.prepare(`SELECT * FROM earnings_ledger ORDER BY created_at DESC LIMIT 50`).all()
     );
 
+    const platformRevenue = toPlainList(
+      db.prepare(`SELECT * FROM platform_revenue ORDER BY created_at DESC LIMIT 50`).all()
+    );
+
+    const tokenPurchases = toPlainList(
+      db.prepare(`SELECT * FROM token_purchases ORDER BY created_at DESC LIMIT 50`).all()
+    );
+
+    const matrimonialProfiles = toPlainList(
+      db.prepare(`SELECT * FROM matrimonial_profiles ORDER BY updated_at DESC LIMIT 50`).all()
+    );
+
     const feedback = toPlainList(
       db.prepare(`SELECT * FROM feedback_submissions ORDER BY created_at DESC LIMIT 50`).all()
     );
@@ -709,6 +1262,9 @@ export function createApiRouter() {
       reports,
       moderation,
       earnings,
+      platformRevenue,
+      tokenPurchases,
+      matrimonialProfiles,
       feedback,
       helpTickets,
     });

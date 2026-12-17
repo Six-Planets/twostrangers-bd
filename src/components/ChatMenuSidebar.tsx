@@ -1,4 +1,5 @@
 import React from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
   Coffee,
@@ -26,8 +27,8 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
   open,
   onClose,
   currentMode,
-  onSwitchMode,
 }) => {
+  const navigate = useNavigate();
   const {
     user,
     setNeedVerificationOpen,
@@ -35,6 +36,8 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
     setWalletModalOpen,
     setFriendsModalOpen,
     setVerifiedModalOpen,
+    setMeetModalOpen,
+    setMeetModalTab,
   } = useApp();
 
   const isVerified = Boolean(user?.isVerified);
@@ -100,13 +103,14 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
             Verified Perks
           </div>
 
-          {/* Perk 1: Meet n Greet */}
+          {/* Perk 1: Meet n Greet (Verified-only + Gender Specific + Custom Greeting + Paid Priority) */}
           <button
             type="button"
             onClick={() => {
               if (!isVerified) return requireVerification();
-              onSwitchMode(currentMode === 'meetngreet' ? 'random' : 'meetngreet', 'all');
               onClose();
+              setMeetModalTab('setup');
+              setMeetModalOpen(true);
             }}
             className="flex w-full items-start gap-3 rounded-2xl p-3 text-left ts-surface transition hover:border-emerald-400/40 cursor-pointer"
           >
@@ -121,25 +125,25 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
                 <span className="text-xs font-extrabold">Meet n Greet</span>
                 {isVerified ? (
                   <span className="text-[10px] font-bold" style={{ color: 'var(--accent)' }}>
-                    {currentMode === 'meetngreet' ? 'Active' : 'Open'}
+                    {currentMode === 'meetngreet' ? 'Active' : 'Setup'}
                   </span>
                 ) : (
                   <Lock className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                 )}
               </div>
               <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                Meet and connect with verified people for real conversations &amp; hangouts.
+                Verified-only gender-specific chat with custom greeting &amp; optional Paid Priority tokens.
               </p>
             </div>
           </button>
 
-          {/* Perk 2: Matrimonial */}
+          {/* Perk 2: Matrimonial (Real পাত্র-পাত্রী CV & Biodata Matchmaking Portal) */}
           <button
             type="button"
             onClick={() => {
               if (!isVerified) return requireVerification();
-              onSwitchMode(currentMode === 'matrimonial' ? 'random' : 'matrimonial', 'opposite');
               onClose();
+              navigate('/matrimonial');
             }}
             className="flex w-full items-start gap-3 rounded-2xl p-3 text-left ts-surface transition hover:border-rose-400/40 cursor-pointer"
           >
@@ -150,15 +154,13 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold">Matrimonial</span>
                 {isVerified ? (
-                  <span className="text-[10px] font-bold text-rose-300">
-                    {currentMode === 'matrimonial' ? 'Active' : 'Open'}
-                  </span>
+                  <span className="text-[10px] font-bold text-rose-300">CV Portal</span>
                 ) : (
                   <Lock className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                 )}
               </div>
               <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                Serious, verified matchmaking to find a compatible life partner.
+                Build your CV/Biodata, browse opposite-gender match scores &amp; chat after mutual match.
               </p>
             </div>
           </button>
@@ -245,10 +247,30 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
                 For Female Verified Users
               </div>
               <p className="mt-1 text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                Earn BDT rewards on active chats, voice notes &amp; calls. Withdraw via bKash/Nagad.
+                Enable Paid Queue in Meet n Greet to earn 70% of paid priority tokens via bKash/Nagad.
               </p>
             </div>
           </button>
+
+          {isVerified && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                setMeetModalTab('shop');
+                setMeetModalOpen(true);
+              }}
+              className="flex w-full items-center justify-between rounded-2xl p-3 text-left ts-surface hover:opacity-90 cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2 text-xs font-extrabold">
+                <Coins className="h-4 w-4 text-amber-300" />
+                Token Balance
+              </span>
+              <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-extrabold text-amber-300">
+                {user?.tokenBalance || 0} Tokens · Top up
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>

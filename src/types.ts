@@ -20,8 +20,47 @@ export interface UserProfile {
   trueloveAgePref: string;
   walletBalanceBdt: number;
   totalEarnedBdt: number;
+  tokenBalance?: number;
+  meetGreeting?: string;
+  paidEarnEnabled?: boolean;
   createdAt: string;
   lastSeenAt: string;
+}
+
+export interface MeetNGreetLaunchOptions {
+  genderFilter: GenderFilter;
+  greeting: string;
+  paidPriority: boolean;
+  paidTier: 'text' | 'voice' | 'video';
+  earnerOptIn: boolean;
+}
+
+export interface MatrimonialProfile {
+  user_id: string;
+  full_name: string;
+  gender: 'male' | 'female';
+  age: number;
+  height?: string;
+  marital_status?: string;
+  religion?: string;
+  division?: string;
+  city?: string;
+  education?: string;
+  profession?: string;
+  income_range?: string;
+  family_info?: string;
+  about?: string;
+  partner_age_min?: number;
+  partner_age_max?: number;
+  partner_division?: string;
+  partner_expectations?: string;
+  photo_url?: string | null;
+  matchScore?: number;
+  matchReasons?: string[];
+  proposalStatus?: string | null;
+  proposalId?: string | null;
+  proposalDirection?: 'sent' | 'received' | null;
+  chatSessionId?: string | null;
 }
 
 export interface BanStatus {

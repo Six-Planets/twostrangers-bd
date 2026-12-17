@@ -5,6 +5,7 @@ import {
   Ban,
   Check,
   ChevronLeft,
+  Coins,
   Flag,
   Globe,
   ImagePlus,
@@ -42,12 +43,14 @@ import { ReportModal } from '../components/ReportModal';
 import { BanScreen } from '../components/BanScreen';
 import { StrikeWarningCard } from '../components/StrikeWarningCard';
 import { ChatMenuSidebar } from '../components/ChatMenuSidebar';
+import { MeetNGreetModal } from '../components/MeetNGreetModal';
 import type {
   ActiveCallState,
   ChatMessage,
   ChatMode,
   CompatibilityInfo,
   GenderFilter,
+  MeetNGreetLaunchOptions,
   PeerInfo,
   RegionFilter,
 } from '../types';
@@ -195,6 +198,8 @@ export const HomePage: React.FC = () => {
     theme,
     toggleTheme,
     setNeedVerificationOpen,
+    setMeetModalOpen,
+    setMeetModalTab,
     refreshFriends,
   } = useApp();
 
@@ -228,6 +233,17 @@ export const HomePage: React.FC = () => {
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
   const [mediaUploading, setMediaUploading] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [paidBoostHint, setPaidBoostHint] = useState(false);
+  const [availablePaidEarners, setAvailablePaidEarners] = useState(0);
+  const [isPaidSession, setIsPaidSession] = useState(false);
+  const [paidRole, setPaidRole] = useState<'payer' | 'earner' | null>(null);
+  const [lastMeetOpts, setLastMeetOpts] = useState<MeetNGreetLaunchOptions>({
+    genderFilter: 'opposite',
+    greeting: '',
+    paidPriority: false,
+    paidTier: 'text',
+    earnerOptIn: false,
+  });
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
@@ -262,8 +278,10 @@ export const HomePage: React.FC = () => {
   useEffect(() => {
     const socket = getSocket();
 
-    const onWaiting = () => {
+    const onWaiting = (payload?: { showPaidBoostHint?: boolean; availablePaidEarners?: number }) => {
       setStage('searching');
+      setPaidBoostHint(Boolean(payload?.showPaidBoostHint));
+      setAvailablePaidEarners(Number(payload?.availablePaidEarners || 0));
     };
 
     const onQueueError = ({ message }: { message: string }) => {
@@ -281,11 +299,16 @@ export const HomePage: React.FC = () => {
       sessionId: string;
       mode: ChatMode;
       region: RegionFilter;
+      isPaid?: boolean;
+      paidRole?: 'payer' | 'earner' | null;
       peer: PeerInfo;
       compatibility?: CompatibilityInfo | null;
     }) => {
       setSessionId(payload.sessionId);
       setMode(payload.mode);
+      setIsPaidSession(Boolean(payload.isPaid));
+      setPaidRole(payload.paidRole || null);
+      setPaidBoostHint(false);
       setPeer(payload.peer);
       setCompatibility(payload.compatibility || null);
       setMessages([]);
@@ -479,20 +502,43 @@ export const HomePage: React.FC = () => {
   }, [deviceId, refreshFriends]);
 
   const joinQueue = useCallback(
-    (chosenMode: ChatMode = mode, chosenFilter: GenderFilter = genderFilter) => {
+    (
+      chosenMode: ChatMode = mode,
+      chosenFilter: GenderFilter = genderFilter,
+      meetOpts?: Partial<MeetNGreetLaunchOptions>
+    ) => {
       const isVerifiedMode = chosenMode !== 'random';
       if (isVerifiedMode && !isVerified) {
         setNeedVerificationOpen(true);
         return;
       }
+      setMode(chosenMode);
+      setGenderFilter(chosenFilter);
+      setPaidBoostHint(false);
       setStage('searching');
       getSocket().emit('queue:join', {
         mode: chosenMode,
         region,
-        genderFilter: chosenMode === 'matrimonial' || chosenMode === 'truelove' ? chosenFilter : 'all',
+        genderFilter: chosenMode === 'random' ? 'all' : chosenFilter,
+        greeting: meetOpts?.greeting ?? (chosenMode === 'meetngreet' ? lastMeetOpts.greeting : ''),
+        paidPriority: Boolean(
+          chosenMode === 'meetngreet' && (meetOpts?.paidPriority ?? lastMeetOpts.paidPriority)
+        ),
+        paidTier: meetOpts?.paidTier ?? lastMeetOpts.paidTier,
+        earnerOptIn: Boolean(
+          chosenMode === 'meetngreet' && (meetOpts?.earnerOptIn ?? lastMeetOpts.earnerOptIn)
+        ),
       });
     },
-    [mode, genderFilter, isVerified, region, setNeedVerificationOpen]
+    [mode, genderFilter, isVerified, region, setNeedVerificationOpen, lastMeetOpts]
+  );
+
+  const handleStartMeetNGreet = useCallback(
+    (opts: MeetNGreetLaunchOptions) => {
+      setLastMeetOpts(opts);
+      joinQueue('meetngreet', opts.genderFilter, opts);
+    },
+    [joinQueue]
   );
 
   const handleNextClick = useCallback(() => {
@@ -968,9 +1014,55 @@ export const HomePage: React.FC = () => {
               {mode === 'matrimonial'
                 ? `Verified Matrimonial Matchmaking · ${region === 'bangladesh' ? 'Only Bangladesh' : 'Worldwide'}`
                 : mode === 'meetngreet'
-                  ? `Verified Meet n Greet · ${region === 'bangladesh' ? 'Only Bangladesh' : 'Worldwide'}`
+                  ? `Verified Meet n Greet (${genderFilter}) · ${region === 'bangladesh' ? 'Only Bangladesh' : 'Worldwide'}`
                   : `Queue: ${region === 'bangladesh' ? 'Only Bangladesh' : 'Worldwide'}`}
             </p>
+
+            {/* Realistic Paid Priority Option when Male users don't find a free verified female in Meet n Greet */}
+            {mode === 'meetngreet' && paidBoostHint && (
+              <div className="mt-4 rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3.5 text-left space-y-2.5">
+                <div className="flex items-center justify-between text-xs font-extrabold text-amber-300">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Coins className="h-4 w-4" />
+                    No free verified female available?
+                  </span>
+                  {availablePaidEarners > 0 && (
+                    <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] text-emerald-300">
+                      {availablePaidEarners} online
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                  Use <strong>Paid Priority Tokens</strong> to match directly with Verified Chat-to-Earn women (Text 10 Tokens · Voice Call 15/min · Video Call 25/min).
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleStartMeetNGreet({
+                        ...lastMeetOpts,
+                        genderFilter: 'female',
+                        paidPriority: true,
+                        paidTier: 'text',
+                      })
+                    }
+                    className="rounded-xl bg-amber-400 py-2 text-[11px] font-extrabold text-amber-950 hover:bg-amber-300 cursor-pointer"
+                  >
+                    Boost (10 Tokens)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMeetModalTab('shop');
+                      setMeetModalOpen(true);
+                    }}
+                    className="rounded-xl py-2 text-[11px] font-bold ts-surface cursor-pointer"
+                  >
+                    Buy Tokens ({user?.tokenBalance || 0})
+                  </button>
+                </div>
+              </div>
+            )}
 
             <button
               type="button"
@@ -1158,8 +1250,12 @@ export const HomePage: React.FC = () => {
             className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-3"
           >
             <div className="text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-              {mode === 'truelove'
-                ? 'TrueLove Verified Match — say hi and break the ice!'
+              {mode === 'meetngreet'
+                ? isPaidSession
+                  ? paidRole === 'earner'
+                    ? 'Meet n Greet Paid Session · Chat-to-Earn Active (70% Share)'
+                    : `Meet n Greet Paid Priority · Balance: ${user?.tokenBalance || 0} Tokens`
+                  : 'Verified Meet n Greet — say hi!'
                 : 'You are now chatting with a stranger. Say hi!'}
             </div>
 
@@ -1449,6 +1545,8 @@ export const HomePage: React.FC = () => {
           joinQueue(nextMode, nextFilter);
         }}
       />
+
+      <MeetNGreetModal onStartMeetNGreet={handleStartMeetNGreet} />
 
       <ReportModal
         open={reportOpen}

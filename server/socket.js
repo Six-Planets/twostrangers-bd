@@ -8,16 +8,17 @@ import {
   formatUserPublic,
   isUserBanned,
   resetTempVerificationIfActive,
+  processPaidTokenSplit,
 } from './db.js';
 import { filterMessage, applyStrike } from './filter.js';
 import { MatchmakingManager } from './matchmaking.js';
 
-const EARN_RATES = {
-  chat_message: 0.75,
-  voice_message: 3.0,
-  voice_call_min: 5.0,
-  video_call_min: 10.0,
-  truelove_bonus: 10.0,
+export const TOKEN_RATES = {
+  paid_text_unlock: 10,    // 10 Tokens (৳10) to start Paid Priority Meet n Greet chat (৳7 Female, ৳3 App Profit)
+  paid_voice_msg: 5,       // 5 Tokens (৳5) per voice note in Paid session (৳3.50 Female, ৳1.50 App Profit)
+  paid_media: 5,           // 5 Tokens (৳5) per photo/video in Paid session (৳3.50 Female, ৳1.50 App Profit)
+  paid_voice_call_min: 15, // 15 Tokens/min (৳15) Voice Call in Paid session (৳10.50 Female, ৳4.50 App Profit)
+  paid_video_call_min: 25, // 25 Tokens/min (৳25) Video Call in Paid session (৳17.50 Female, ৳7.50 App Profit)
 };
 
 const VERIFICATION_REQUIRED_MSG =
@@ -110,7 +111,21 @@ export function initSocketServer(io) {
     }));
   }
 
-  function startSessionBetween(userAId, userBId, { mode, region, compatibility }) {
+  function startSessionBetween(
+    userAId,
+    userBId,
+    {
+      mode,
+      region,
+      compatibility,
+      isPaid = false,
+      payerUserId = null,
+      earnerUserId = null,
+      paidTier = null,
+      greetingA = '',
+      greetingB = '',
+    }
+  ) {
     const userA = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(userAId));
     const userB = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(userBId));
 
@@ -122,6 +137,10 @@ export function initSocketServer(io) {
       countryA: userA?.country || 'BD',
       countryB: userB?.country || 'BD',
       compatibilityScore: compatibility?.score || null,
+      isPaid,
+      payerUserId,
+      earnerUserId,
+      paidTier,
     });
 
     const sessionState = {
@@ -136,42 +155,53 @@ export function initSocketServer(io) {
       friendOffered: false,
       friendVoteA: null,
       friendVoteB: null,
-      trueloveBonusGiven: false,
+      isPaid: Boolean(isPaid),
+      payerUserId,
+      earnerUserId,
+      paidTier,
     };
 
     activeSessions.set(sessionId, sessionState);
     userSessionMap.set(userAId, sessionId);
     userSessionMap.set(userBId, sessionId);
 
-    const buildPeerInfo = (peer) => {
-      const base = {
-        country: peer?.country || 'BD',
-        isVerified: Boolean(peer?.is_verified),
-        verifiedGender: peer?.is_verified ? peer?.verified_gender : null,
-      };
-      if (mode === 'truelove') {
-        return {
-          ...base,
-          displayName: peer?.display_name || 'Verified Match',
-          estimatedAge: peer?.estimated_age || null,
-          bio: peer?.truelove_bio || '',
-          interests: (() => {
-            try {
-              return JSON.parse(peer?.truelove_interests || '[]');
-            } catch {
-              return [];
-            }
-          })(),
-          intent: peer?.truelove_intent || 'Serious Relationship',
-        };
+    // Paid Priority Meet n Greet: charge upfront unlock tokens (70% Female / 30% App Profit)
+    if (isPaid && payerUserId && earnerUserId) {
+      const split = processPaidTokenSplit({
+        payerId: payerUserId,
+        earnerId: earnerUserId,
+        sessionId,
+        tokens: TOKEN_RATES.paid_text_unlock,
+        type: 'paid_text_unlock',
+        description: `Paid Meet n Greet ${paidTier || 'text'} match unlock (${TOKEN_RATES.paid_text_unlock} tokens)`,
+        idGen: uuidv4,
+      });
+      if (split.ok) {
+        emitToUser(payerUserId, 'tokens:updated', {
+          tokenBalance: split.payerBalance,
+          spent: split.tokensSpent,
+          reason: 'Paid Meet n Greet match unlocked',
+        });
+        if (split.earnerReward) {
+          emitToUser(earnerUserId, 'earnings:credited', split.earnerReward);
+        }
       }
-      return base;
-    };
+    }
+
+    const buildPeerInfo = (peer) => ({
+      country: peer?.country || 'BD',
+      isVerified: Boolean(peer?.is_verified),
+      verifiedGender: peer?.is_verified ? peer?.verified_gender : null,
+      displayName: peer?.display_name || undefined,
+    });
 
     emitToUser(userAId, 'chat:matched', {
       sessionId,
       mode,
       region,
+      isPaid: Boolean(isPaid),
+      paidRole: isPaid ? (payerUserId === userAId ? 'payer' : 'earner') : null,
+      paidTier: paidTier || null,
       peer: buildPeerInfo(userB),
       compatibility: compatibility || null,
     });
@@ -180,9 +210,41 @@ export function initSocketServer(io) {
       sessionId,
       mode,
       region,
+      isPaid: Boolean(isPaid),
+      paidRole: isPaid ? (payerUserId === userBId ? 'payer' : 'earner') : null,
+      paidTier: paidTier || null,
       peer: buildPeerInfo(userA),
       compatibility: compatibility || null,
     });
+
+    // Deliver custom Meet n Greet opening greetings automatically
+    if (mode === 'meetngreet') {
+      const greetings = [
+        { uid: userAId, text: String(greetingA || userA?.meet_greeting || '').trim() },
+        { uid: userBId, text: String(greetingB || userB?.meet_greeting || '').trim() },
+      ];
+      for (const g of greetings) {
+        if (!g.text) continue;
+        const msgId = uuidv4();
+        const now = new Date().toISOString();
+        const clean = g.text.slice(0, 180);
+        db.prepare(
+          `INSERT INTO messages (id, session_id, sender_id, type, raw_content, filtered_content, created_at)
+           VALUES (?, ?, ?, 'text', ?, ?, ?)`
+        ).run(msgId, sessionId, g.uid, clean, clean, now);
+        const msgPayload = {
+          id: msgId,
+          sessionId,
+          senderId: g.uid,
+          type: 'text',
+          content: clean,
+          reactions: {},
+          createdAt: now,
+        };
+        emitToUser(userAId, 'chat:message', msgPayload);
+        emitToUser(userBId, 'chat:message', msgPayload);
+      }
+    }
 
     return sessionState;
   }
@@ -261,22 +323,31 @@ export function initSocketServer(io) {
     emitToUser(call.callerId, 'chat:message', callEventPayload);
     emitToUser(call.calleeId, 'chat:message', callEventPayload);
 
-    if (durationSec >= 10) {
-      const minutes = Math.max(0.4, durationSec / 60);
-      const rate = call.callType === 'video' ? EARN_RATES.video_call_min : EARN_RATES.voice_call_min;
-      const amount = Number((minutes * rate).toFixed(2));
-      const desc = `${call.callType === 'video' ? 'Video' : 'Voice'} call reward (${durationSec}s)`;
-
-      for (const uid of [call.callerId, call.calleeId]) {
-        const reward = creditFemaleEarnings(
-          uid,
-          call.sessionId,
-          call.callType === 'video' ? 'video_call' : 'voice_call',
-          amount,
-          desc
-        );
-        if (reward) {
-          emitToUser(uid, 'earnings:credited', reward);
+    // Realistic Paid Call Billing: ONLY charged in Paid Meet n Greet sessions (70% Female / 30% App Profit)
+    const sess = activeSessions.get(call.sessionId);
+    if (durationSec >= 5 && sess?.isPaid && sess.payerUserId && sess.earnerUserId) {
+      const billableMins = Math.max(1, Math.ceil(durationSec / 60));
+      const rate =
+        call.callType === 'video' ? TOKEN_RATES.paid_video_call_min : TOKEN_RATES.paid_voice_call_min;
+      const totalTokens = billableMins * rate;
+      const desc = `Paid ${call.callType === 'video' ? 'Video' : 'Voice'} call (${billableMins} min · ${totalTokens} tokens)`;
+      const split = processPaidTokenSplit({
+        payerId: sess.payerUserId,
+        earnerId: sess.earnerUserId,
+        sessionId: call.sessionId,
+        tokens: totalTokens,
+        type: call.callType === 'video' ? 'paid_video_call' : 'paid_voice_call',
+        description: desc,
+        idGen: uuidv4,
+      });
+      if (split.ok) {
+        emitToUser(sess.payerUserId, 'tokens:updated', {
+          tokenBalance: split.payerBalance,
+          spent: split.tokensSpent,
+          reason: desc,
+        });
+        if (split.earnerReward) {
+          emitToUser(sess.earnerUserId, 'earnings:credited', split.earnerReward);
         }
       }
     }
@@ -310,52 +381,117 @@ export function initSocketServer(io) {
       broadcastOnlineCount();
     });
 
-    socket.on('queue:join', ({ mode = 'random', region = 'worldwide', genderFilter = 'opposite' } = {}) => {
-      const userId = socketUsers.get(socket.id);
-      if (!userId) return;
+    socket.on(
+      'queue:join',
+      ({
+        mode = 'random',
+        region = 'worldwide',
+        genderFilter = 'opposite',
+        greeting = '',
+        paidPriority = false,
+        paidTier = 'text',
+        earnerOptIn = false,
+      } = {}) => {
+        const userId = socketUsers.get(socket.id);
+        if (!userId) return;
 
-      const ban = isUserBanned(userId);
-      if (ban.banned) {
-        socket.emit('moderation:banned', ban);
-        return;
-      }
+        const ban = isUserBanned(userId);
+        if (ban.banned) {
+          socket.emit('moderation:banned', ban);
+          return;
+        }
 
-      const user = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(userId));
-      if (mode !== 'random' && !user?.is_verified) {
-        socket.emit('verification:required', { message: VERIFICATION_REQUIRED_MSG });
-        return;
-      }
+        const user = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(userId));
+        if (mode !== 'random' && !user?.is_verified) {
+          socket.emit('verification:required', { message: VERIFICATION_REQUIRED_MSG });
+          return;
+        }
 
-      const oldSessionId = userSessionMap.get(userId);
-      if (oldSessionId) {
-        endSession(oldSessionId, userId, 'next');
-      }
+        if (mode === 'meetngreet' && typeof greeting === 'string' && greeting.trim()) {
+          db.prepare('UPDATE users SET meet_greeting = ? WHERE id = ?').run(
+            greeting.trim().slice(0, 180),
+            userId
+          );
+        }
 
-      const result = mm.findMatch({
-        socketId: socket.id,
-        userId,
-        mode,
-        region,
-        genderFilter,
-        country: user?.country || 'BD',
-        joinedAt: Date.now(),
-      });
+        const wantsPaid = Boolean(mode === 'meetngreet' && paidPriority);
+        if (wantsPaid) {
+          const minNeeded =
+            paidTier === 'video'
+              ? TOKEN_RATES.paid_video_call_min
+              : paidTier === 'voice'
+                ? TOKEN_RATES.paid_voice_call_min
+                : TOKEN_RATES.paid_text_unlock;
+          const bal = Number(user?.token_balance || 0);
+          if (bal < minNeeded) {
+            socket.emit('tokens:insufficient', {
+              needed: minNeeded,
+              balance: bal,
+              paidTier,
+              message: `You need at least ${minNeeded} Tokens (৳${minNeeded}) for Paid Priority ${paidTier} matching.`,
+            });
+            return;
+          }
+        }
 
-      if (result.error) {
-        socket.emit('queue:error', { message: result.error });
-        return;
-      }
+        const femaleEarnerOptIn = Boolean(
+          mode === 'meetngreet' &&
+            user?.verified_gender === 'female' &&
+            (earnerOptIn || user?.paid_earn_enabled)
+        );
 
-      if (result.matched) {
-        startSessionBetween(userId, result.peer.userId, {
+        const oldSessionId = userSessionMap.get(userId);
+        if (oldSessionId) {
+          endSession(oldSessionId, userId, 'next');
+        }
+
+        const result = mm.findMatch({
+          socketId: socket.id,
+          userId,
           mode,
           region,
-          compatibility: result.compatibility,
+          genderFilter,
+          country: user?.country || 'BD',
+          greeting: typeof greeting === 'string' ? greeting.trim() : user?.meet_greeting || '',
+          paidPriority: wantsPaid,
+          paidTier: paidTier || 'text',
+          earnerOptIn: femaleEarnerOptIn,
+          joinedAt: Date.now(),
         });
-      } else {
-        socket.emit('queue:waiting', { mode, region, queueSize: mm.getQueueCount() });
+
+        if (result.error) {
+          socket.emit('queue:error', { message: result.error });
+          return;
+        }
+
+        if (result.matched) {
+          startSessionBetween(userId, result.peer.userId, {
+            mode,
+            region,
+            compatibility: result.compatibility,
+            isPaid: result.isPaid,
+            payerUserId: result.payerUserId,
+            earnerUserId: result.earnerUserId,
+            paidTier: result.paidTier,
+            greetingA: greeting || user?.meet_greeting || '',
+            greetingB: result.peer.greeting || '',
+          });
+        } else {
+          socket.emit('queue:waiting', {
+            mode,
+            region,
+            queueSize: mm.getQueueCount(),
+            availablePaidEarners: result.availablePaidEarners || 0,
+            showPaidBoostHint: Boolean(
+              mode === 'meetngreet' &&
+                !wantsPaid &&
+                (genderFilter === 'female' ||
+                  (genderFilter === 'opposite' && user?.verified_gender === 'male'))
+            ),
+          });
+        }
       }
-    });
+    );
 
     socket.on('queue:leave', () => {
       const userId = socketUsers.get(socket.id);
@@ -438,30 +574,7 @@ export function initSocketServer(io) {
       emitToUser(sess.userA, 'chat:message', payload);
       emitToUser(sess.userB, 'chat:message', payload);
 
-      for (const uid of [sess.userA, sess.userB]) {
-        const earn = creditFemaleEarnings(
-          uid,
-          sessionId,
-          'chat_message',
-          EARN_RATES.chat_message,
-          'Verified chat message reward'
-        );
-        if (earn) emitToUser(uid, 'earnings:credited', earn);
-      }
-
-      if (sess.mode === 'truelove' && !sess.trueloveBonusGiven && sess.msgA + sess.msgB >= 4) {
-        sess.trueloveBonusGiven = true;
-        for (const uid of [sess.userA, sess.userB]) {
-          const bonus = creditFemaleEarnings(
-            uid,
-            sessionId,
-            'truelove_bonus',
-            EARN_RATES.truelove_bonus,
-            'TrueLove verified match conversation bonus'
-          );
-          if (bonus) emitToUser(uid, 'earnings:credited', bonus);
-        }
-      }
+      // Realistic economy: Female users ONLY earn from Paid Meet n Greet token sessions (70/30 split).
 
       if (!sess.friendOffered && !sess.hadFlag && sess.msgA >= 10 && sess.msgB >= 10) {
         sess.friendOffered = true;
@@ -480,6 +593,35 @@ export function initSocketServer(io) {
       if (!sender?.is_verified) {
         socket.emit('verification:required', { message: VERIFICATION_REQUIRED_MSG });
         return;
+      }
+
+      if (sess.isPaid && sess.payerUserId === userId && sess.earnerUserId) {
+        const split = processPaidTokenSplit({
+          payerId: sess.payerUserId,
+          earnerId: sess.earnerUserId,
+          sessionId,
+          tokens: TOKEN_RATES.paid_voice_msg,
+          type: 'paid_voice_msg',
+          description: `Paid voice message (${TOKEN_RATES.paid_voice_msg} tokens)`,
+          idGen: uuidv4,
+        });
+        if (!split.ok) {
+          socket.emit('tokens:insufficient', {
+            needed: split.needed,
+            balance: split.balance,
+            paidTier: 'voice',
+            message: `Need ${split.needed} Tokens to send voice message in Paid Meet n Greet.`,
+          });
+          return;
+        }
+        emitToUser(sess.payerUserId, 'tokens:updated', {
+          tokenBalance: split.payerBalance,
+          spent: split.tokensSpent,
+          reason: 'Paid voice message',
+        });
+        if (split.earnerReward) {
+          emitToUser(sess.earnerUserId, 'earnings:credited', split.earnerReward);
+        }
       }
 
       const msgId = uuidv4();
@@ -516,17 +658,6 @@ export function initSocketServer(io) {
 
       emitToUser(sess.userA, 'chat:message', payload);
       emitToUser(sess.userB, 'chat:message', payload);
-
-      for (const uid of [sess.userA, sess.userB]) {
-        const earn = creditFemaleEarnings(
-          uid,
-          sessionId,
-          'voice_message',
-          EARN_RATES.voice_message,
-          'Voice message reward'
-        );
-        if (earn) emitToUser(uid, 'earnings:credited', earn);
-      }
     });
 
     socket.on('chat:media', ({ sessionId, mediaUrl, mediaType, mimeType, size, fileName } = {}) => {
@@ -539,6 +670,35 @@ export function initSocketServer(io) {
       if (!sender?.is_verified) {
         socket.emit('verification:required', { message: VERIFICATION_REQUIRED_MSG });
         return;
+      }
+
+      if (sess.isPaid && sess.payerUserId === userId && sess.earnerUserId) {
+        const split = processPaidTokenSplit({
+          payerId: sess.payerUserId,
+          earnerId: sess.earnerUserId,
+          sessionId,
+          tokens: TOKEN_RATES.paid_media,
+          type: 'paid_media',
+          description: `Paid ${mediaType === 'video' ? 'video' : 'photo'} share (${TOKEN_RATES.paid_media} tokens)`,
+          idGen: uuidv4,
+        });
+        if (!split.ok) {
+          socket.emit('tokens:insufficient', {
+            needed: split.needed,
+            balance: split.balance,
+            paidTier: 'media',
+            message: `Need ${split.needed} Tokens to share media in Paid Meet n Greet.`,
+          });
+          return;
+        }
+        emitToUser(sess.payerUserId, 'tokens:updated', {
+          tokenBalance: split.payerBalance,
+          spent: split.tokensSpent,
+          reason: 'Paid media share',
+        });
+        if (split.earnerReward) {
+          emitToUser(sess.earnerUserId, 'earnings:credited', split.earnerReward);
+        }
       }
 
       const type = mediaType === 'video' ? 'video' : 'image';
@@ -589,17 +749,6 @@ export function initSocketServer(io) {
 
       emitToUser(sess.userA, 'chat:message', payload);
       emitToUser(sess.userB, 'chat:message', payload);
-
-      for (const uid of [sess.userA, sess.userB]) {
-        const earn = creditFemaleEarnings(
-          uid,
-          sessionId,
-          'voice_message',
-          2.0,
-          `${type === 'video' ? 'Video' : 'Image'} media chat reward`
-        );
-        if (earn) emitToUser(uid, 'earnings:credited', earn);
-      }
     });
 
     socket.on('chat:typing', ({ sessionId, isTyping } = {}) => {
@@ -814,10 +963,27 @@ export function initSocketServer(io) {
       const sess = activeSessions.get(sessionId);
       if (!userId || !sess) return;
 
-      const caller = toPlain(db.prepare('SELECT is_verified FROM users WHERE id = ?').get(userId));
+      const caller = toPlain(
+        db.prepare('SELECT is_verified, token_balance FROM users WHERE id = ?').get(userId)
+      );
       if (!caller?.is_verified) {
         socket.emit('verification:required', { message: VERIFICATION_REQUIRED_MSG });
         return;
+      }
+
+      if (sess.isPaid && sess.payerUserId === userId) {
+        const needed =
+          callType === 'video' ? TOKEN_RATES.paid_video_call_min : TOKEN_RATES.paid_voice_call_min;
+        const bal = Number(caller.token_balance || 0);
+        if (bal < needed) {
+          socket.emit('tokens:insufficient', {
+            needed,
+            balance: bal,
+            paidTier: callType,
+            message: `Need at least ${needed} Tokens/min for a Paid ${callType} call.`,
+          });
+          return;
+        }
       }
 
       const calleeId = sess.userA === userId ? sess.userB : sess.userA;
@@ -910,6 +1076,46 @@ export function initSocketServer(io) {
       db.prepare(`UPDATE calls SET call_type = 'video' WHERE id = ?`).run(callId);
       const peerId = call.callerId === userId ? call.calleeId : call.callerId;
       emitToUser(peerId, 'call:upgrade_video', { callId });
+    });
+
+    // Private Matrimonial Chat (only for mutually accepted CV matches!)
+    socket.on('matrimonial:join', ({ sessionId } = {}) => {
+      const userId = socketUsers.get(socket.id);
+      if (!userId || !sessionId) return;
+      const sess = toPlain(
+        db.prepare(`SELECT * FROM chat_sessions WHERE id = ? AND mode = 'matrimonial'`).get(sessionId)
+      );
+      if (!sess || (sess.user_a_id !== userId && sess.user_b_id !== userId)) return;
+      socket.join(`matrimonial:${sessionId}`);
+    });
+
+    socket.on('matrimonial:message', ({ sessionId, content } = {}) => {
+      const userId = socketUsers.get(socket.id);
+      const cleanText = String(content || '').trim();
+      if (!userId || !sessionId || !cleanText) return;
+      const sess = toPlain(
+        db.prepare(`SELECT * FROM chat_sessions WHERE id = ? AND mode = 'matrimonial'`).get(sessionId)
+      );
+      if (!sess || (sess.user_a_id !== userId && sess.user_b_id !== userId)) return;
+
+      const msgId = uuidv4();
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO messages (id, session_id, sender_id, type, raw_content, filtered_content, created_at)
+         VALUES (?, ?, ?, 'text', ?, ?, ?)`
+      ).run(msgId, sessionId, userId, cleanText, cleanText, now);
+
+      const payload = {
+        id: msgId,
+        sessionId,
+        senderId: userId,
+        type: 'text',
+        content: cleanText,
+        createdAt: now,
+      };
+      io.to(`matrimonial:${sessionId}`).emit('matrimonial:message', payload);
+      emitToUser(sess.user_a_id, 'matrimonial:message', payload);
+      emitToUser(sess.user_b_id, 'matrimonial:message', payload);
     });
 
     socket.on('disconnect', () => {

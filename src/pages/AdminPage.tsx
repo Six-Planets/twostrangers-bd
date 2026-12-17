@@ -17,6 +17,9 @@ interface OverviewData {
     calls: number;
     reports: number;
     totalPayoutsBdt: number;
+    platformProfitBdt?: number;
+    grossTokenSalesBdt?: number;
+    matrimonialProfiles?: number;
   };
   sessions: Array<{
     id: string;
@@ -70,6 +73,38 @@ interface OverviewData {
     status: string;
     created_at: string;
   }>;
+  platformRevenue?: Array<{
+    id: string;
+    source_type: string;
+    payer_user_id: string;
+    earner_user_id: string;
+    gross_bdt: number;
+    earner_share_bdt: number;
+    platform_profit_bdt: number;
+    description: string;
+    created_at: string;
+  }>;
+  tokenPurchases?: Array<{
+    id: string;
+    user_id: string;
+    package_id: string;
+    tokens: number;
+    price_bdt: number;
+    payment_method: string;
+    sender_number: string;
+    trx_id: string;
+    status: string;
+    created_at: string;
+  }>;
+  matrimonialProfiles?: Array<{
+    user_id: string;
+    full_name: string;
+    gender: string;
+    age: number;
+    division: string;
+    education: string;
+    profession: string;
+  }>;
   feedback: Array<{
     id: string;
     category: string;
@@ -89,7 +124,7 @@ interface OverviewData {
 
 export const AdminPage: React.FC = () => {
   const [data, setData] = useState<OverviewData | null>(null);
-  const [tab, setTab] = useState<'sessions' | 'verifications' | 'earnings' | 'moderation'>('sessions');
+  const [tab, setTab] = useState<'sessions' | 'verifications' | 'earnings' | 'profit' | 'matrimonial' | 'moderation'>('sessions');
   const [transcript, setTranscript] = useState<Array<{ id: string; sender_id: string; type: string; filtered_content: string; created_at: string }>>([]);
 
   const load = async () => {
@@ -147,13 +182,14 @@ export const AdminPage: React.FC = () => {
 
         {data && (
           <>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
               {[
                 { label: 'Users', val: data.counts.users },
                 { label: 'Verified (F/M)', val: `${data.counts.verifiedFemale}F / ${data.counts.verifiedMale}M` },
-                { label: 'Saved Sessions', val: data.counts.sessions },
-                { label: 'Saved Messages', val: `${data.counts.messages} (${data.counts.voiceMessages} voice)` },
-                { label: 'Female Earned', val: `৳${Number(data.counts.totalPayoutsBdt).toFixed(2)}` },
+                { label: 'Token Sales', val: `৳${Number(data.counts.grossTokenSalesBdt || 0).toFixed(2)}` },
+                { label: 'App Profit (30%)', val: `৳${Number(data.counts.platformProfitBdt || 0).toFixed(2)}` },
+                { label: 'Female Earned (70%)', val: `৳${Number(data.counts.totalPayoutsBdt).toFixed(2)}` },
+                { label: 'Matrimonial CVs', val: data.counts.matrimonialProfiles || 0 },
               ].map((s) => (
                 <div key={s.label} className="rounded-2xl p-4 ts-card">
                   <div className="text-[11px] font-bold uppercase" style={{ color: 'var(--text-muted)' }}>
@@ -167,8 +203,10 @@ export const AdminPage: React.FC = () => {
             <div className="flex flex-wrap gap-2">
               {[
                 { id: 'sessions', label: 'Saved Chats', icon: MessageSquare },
-                { id: 'verifications', label: 'Face Verifications', icon: ShieldCheck },
-                { id: 'earnings', label: 'Chat-to-Earn Ledger', icon: Coins },
+                { id: 'verifications', label: 'Verifications', icon: ShieldCheck },
+                { id: 'profit', label: 'App Profit (30%) & Tokens', icon: Coins },
+                { id: 'earnings', label: 'Female Payouts (70%)', icon: Coins },
+                { id: 'matrimonial', label: 'Matrimonial CVs', icon: ShieldCheck },
                 { id: 'moderation', label: 'Reports & Bans', icon: Flag },
               ].map((t) => {
                 const Icon = t.icon;
@@ -253,6 +291,87 @@ export const AdminPage: React.FC = () => {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {tab === 'profit' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-3xl p-4 ts-card space-y-2">
+                  <div className="text-xs font-extrabold text-emerald-400">
+                    App Owner Profit Ledger (30% Commission)
+                  </div>
+                  {(data.platformRevenue || []).length === 0 ? (
+                    <div className="text-xs py-6 text-center" style={{ color: 'var(--text-muted)' }}>
+                      No paid Meet n Greet sessions recorded yet.
+                    </div>
+                  ) : (
+                    (data.platformRevenue || []).map((r) => (
+                      <div key={r.id} className="flex items-center justify-between rounded-2xl p-3 ts-surface text-xs">
+                        <div>
+                          <div className="font-bold">{r.description}</div>
+                          <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                            Gross: ৳{r.gross_bdt.toFixed(2)} · Female 70%: ৳{r.earner_share_bdt.toFixed(2)}
+                          </div>
+                        </div>
+                        <div className="font-extrabold text-emerald-400">
+                          +৳{r.platform_profit_bdt.toFixed(2)}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="rounded-3xl p-4 ts-card space-y-2">
+                  <div className="text-xs font-extrabold text-amber-300">
+                    Token Store Purchases (bKash / Nagad / Rocket)
+                  </div>
+                  {(data.tokenPurchases || []).length === 0 ? (
+                    <div className="text-xs py-6 text-center" style={{ color: 'var(--text-muted)' }}>
+                      No token purchases yet.
+                    </div>
+                  ) : (
+                    (data.tokenPurchases || []).map((p) => (
+                      <div key={p.id} className="flex items-center justify-between rounded-2xl p-3 ts-surface text-xs">
+                        <div>
+                          <div className="font-bold uppercase">
+                            {p.payment_method} · TrxID: {p.trx_id}
+                          </div>
+                          <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                            {p.sender_number} · {p.tokens} Tokens
+                          </div>
+                        </div>
+                        <div className="font-extrabold text-amber-300">৳{p.price_bdt}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === 'matrimonial' && (
+              <div className="rounded-3xl p-4 ts-card space-y-2">
+                {(data.matrimonialProfiles || []).length === 0 ? (
+                  <div className="text-xs py-6 text-center" style={{ color: 'var(--text-muted)' }}>
+                    No Matrimonial CVs created yet.
+                  </div>
+                ) : (
+                  (data.matrimonialProfiles || []).map((cv) => (
+                    <div key={cv.user_id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl p-3 ts-surface text-xs">
+                      <div>
+                        <span className="font-extrabold">{cv.full_name}</span>
+                        <span className="ml-2 uppercase rounded-full bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-300">
+                          {cv.gender} · {cv.age}y
+                        </span>
+                        <span className="ml-2" style={{ color: 'var(--text-secondary)' }}>
+                          {cv.education} · {cv.profession} · {cv.division}
+                        </span>
+                      </div>
+                      <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                        {cv.user_id.slice(0, 14)}
+                      </span>
+                    </div>
+                  ))
+                )}
               </div>
             )}
 
