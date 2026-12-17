@@ -452,7 +452,8 @@ export const HomePage: React.FC = () => {
 
   const joinQueue = useCallback(
     (chosenMode: ChatMode = mode, chosenFilter: GenderFilter = genderFilter) => {
-      if (chosenMode === 'truelove' && !isVerified) {
+      const isVerifiedMode = chosenMode !== 'random';
+      if (isVerifiedMode && !isVerified) {
         setNeedVerificationOpen(true);
         return;
       }
@@ -460,7 +461,7 @@ export const HomePage: React.FC = () => {
       getSocket().emit('queue:join', {
         mode: chosenMode,
         region,
-        genderFilter: chosenMode === 'truelove' ? chosenFilter : 'all',
+        genderFilter: chosenMode === 'matrimonial' || chosenMode === 'truelove' ? chosenFilter : 'all',
       });
     },
     [mode, genderFilter, isVerified, region, setNeedVerificationOpen]
@@ -607,7 +608,12 @@ export const HomePage: React.FC = () => {
 
   const peerLabel = chatEndedReason
     ? 'Stranger left'
-    : peer?.displayName || (mode === 'truelove' ? 'Verified Match' : 'Chatting with a stranger');
+    : peer?.displayName ||
+      (mode === 'matrimonial'
+        ? 'Matrimonial Match'
+        : mode === 'meetngreet'
+          ? 'Meet n Greet'
+          : 'Chatting with a stranger');
 
   if (ban?.banned) {
     return (
@@ -873,20 +879,18 @@ export const HomePage: React.FC = () => {
               <Logo size={42} />
             </div>
             <h2 className="text-xl font-extrabold">
-              {mode === 'truelove'
-                ? 'Searching for a TrueLove match...'
-                : 'Looking for someone online...'}
+              {mode === 'matrimonial'
+                ? 'Searching for a Matrimonial match...'
+                : mode === 'meetngreet'
+                  ? 'Finding someone for Meet n Greet...'
+                  : 'Looking for someone online...'}
             </h2>
             <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              {mode === 'truelove'
-                ? `Matching with verified ${
-                    genderFilter === 'opposite'
-                      ? user?.verifiedGender === 'female'
-                        ? 'males'
-                        : 'females'
-                      : 'members'
-                  } · ${region === 'bangladesh' ? 'Only Bangladesh' : 'Worldwide'}`
-                : `Queue: ${region === 'bangladesh' ? 'Only Bangladesh' : 'Worldwide'}`}
+              {mode === 'matrimonial'
+                ? `Verified Matrimonial Matchmaking · ${region === 'bangladesh' ? 'Only Bangladesh' : 'Worldwide'}`
+                : mode === 'meetngreet'
+                  ? `Verified Meet n Greet · ${region === 'bangladesh' ? 'Only Bangladesh' : 'Worldwide'}`
+                  : `Queue: ${region === 'bangladesh' ? 'Only Bangladesh' : 'Worldwide'}`}
             </p>
 
             <button

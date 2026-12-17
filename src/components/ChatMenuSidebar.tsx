@@ -1,16 +1,14 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
+  CheckCircle2,
+  Coffee,
   Coins,
   Heart,
-  History,
   Lock,
   ShieldCheck,
-  Sparkles,
   Users,
   Wallet,
   X,
-  CheckCircle2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Logo } from './Logo';
@@ -28,15 +26,12 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
   open,
   onClose,
   currentMode,
-  genderFilter,
   onSwitchMode,
 }) => {
-  const navigate = useNavigate();
   const {
     user,
     setNeedVerificationOpen,
     setFaceModalOpen,
-    setTrueLoveModalOpen,
     setWalletModalOpen,
     setFriendsModalOpen,
     setVerifiedModalOpen,
@@ -70,7 +65,10 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
           borderColor: 'var(--border-subtle)',
         }}
       >
-        <div className="flex items-center justify-between pb-4 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div
+          className="flex items-center justify-between pb-4 border-b"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
           <div className="flex items-center gap-2.5">
             <Logo size={32} />
             <div>
@@ -100,12 +98,45 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
             Verified Perks
           </div>
 
-          {/* Perk 1: TrueLove Mode */}
+          {/* Perk 1: Meet n Greet */}
           <button
             type="button"
             onClick={() => {
               if (!isVerified) return requireVerification();
-              onSwitchMode(currentMode === 'truelove' ? 'random' : 'truelove', genderFilter);
+              onSwitchMode(currentMode === 'meetngreet' ? 'random' : 'meetngreet', 'all');
+              onClose();
+            }}
+            className="flex w-full items-start gap-3 rounded-2xl p-3 text-left ts-surface transition hover:border-emerald-400/40 cursor-pointer"
+          >
+            <div
+              className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              <Coffee className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold">Meet n Greet</span>
+                {isVerified ? (
+                  <span className="text-[10px] font-bold" style={{ color: 'var(--accent)' }}>
+                    {currentMode === 'meetngreet' ? 'Active' : 'Open'}
+                  </span>
+                ) : (
+                  <Lock className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                )}
+              </div>
+              <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                Meet and connect with verified people for real conversations &amp; hangouts.
+              </p>
+            </div>
+          </button>
+
+          {/* Perk 2: Matrimonial */}
+          <button
+            type="button"
+            onClick={() => {
+              if (!isVerified) return requireVerification();
+              onSwitchMode(currentMode === 'matrimonial' ? 'random' : 'matrimonial', 'opposite');
               onClose();
             }}
             className="flex w-full items-start gap-3 rounded-2xl p-3 text-left ts-surface transition hover:border-rose-400/40 cursor-pointer"
@@ -115,62 +146,28 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold">TrueLove Mode</span>
+                <span className="text-xs font-extrabold">Matrimonial</span>
                 {isVerified ? (
                   <span className="text-[10px] font-bold text-rose-300">
-                    {currentMode === 'truelove' ? 'Active' : 'Switch'}
+                    {currentMode === 'matrimonial' ? 'Active' : 'Open'}
                   </span>
                 ) : (
                   <Lock className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                 )}
               </div>
               <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                Dating mode with compatibility scores &amp; opposite verified gender search.
+                Serious, verified matchmaking to find a compatible life partner.
               </p>
             </div>
           </button>
 
-          {/* Perk 2: Opposite Verified Gender Filter */}
-          <button
-            type="button"
-            onClick={() => {
-              if (!isVerified) return requireVerification();
-              const nextFilter: GenderFilter = genderFilter === 'opposite' ? 'all' : 'opposite';
-              onSwitchMode('truelove', nextFilter);
-              onClose();
-            }}
-            className="flex w-full items-start gap-3 rounded-2xl p-3 text-left ts-surface transition hover:opacity-90 cursor-pointer"
-          >
-            <div
-              className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
-              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-            >
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold">Opposite Gender Search</span>
-                {isVerified ? (
-                  <span className="text-[10px] font-bold" style={{ color: 'var(--accent)' }}>
-                    {genderFilter === 'opposite' ? 'Opposite Only' : 'All'}
-                  </span>
-                ) : (
-                  <Lock className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                )}
-              </div>
-              <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                Limit TrueLove searches toward opposite verified genders.
-              </p>
-            </div>
-          </button>
-
-          {/* Perk 3: Verified Status & Profile */}
+          {/* Perk 3: Verification Badge */}
           <button
             type="button"
             onClick={() => {
               if (!isVerified) return requireVerification();
               onClose();
-              setTrueLoveModalOpen(true);
+              setVerifiedModalOpen(true);
             }}
             className="flex w-full items-start gap-3 rounded-2xl p-3 text-left ts-surface transition hover:opacity-90 cursor-pointer"
           >
@@ -182,7 +179,7 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold">Verified Badge &amp; Profile</span>
+                <span className="text-xs font-extrabold">Verification Badge</span>
                 {isVerified ? (
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
                 ) : (
@@ -190,36 +187,7 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
                 )}
               </div>
               <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                Priority verified queue &amp; custom TrueLove dating card.
-              </p>
-            </div>
-          </button>
-
-          {/* Perk 4: Saved Chat History */}
-          <button
-            type="button"
-            onClick={() => {
-              if (!isVerified) return requireVerification();
-              onClose();
-              navigate('/history');
-            }}
-            className="flex w-full items-start gap-3 rounded-2xl p-3 text-left ts-surface transition hover:opacity-90 cursor-pointer"
-          >
-            <div
-              className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
-              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-            >
-              <History className="h-4 w-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold">Saved Chat History</span>
-                {!isVerified && (
-                  <Lock className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                )}
-              </div>
-              <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                Replay saved text chats, voice messages &amp; call logs.
+                Unlocked all features
               </p>
             </div>
           </button>

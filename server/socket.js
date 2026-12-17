@@ -312,7 +312,7 @@ export function initSocketServer(io) {
       }
 
       const user = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(userId));
-      if (mode === 'truelove' && !user?.is_verified) {
+      if (mode !== 'random' && !user?.is_verified) {
         socket.emit('verification:required', { message: VERIFICATION_REQUIRED_MSG });
         return;
       }

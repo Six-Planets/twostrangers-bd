@@ -1,15 +1,13 @@
 import React from 'react';
 import {
-  ShieldCheck,
-  Heart,
-  Sparkles,
-  PhoneCall,
-  History,
-  Coins,
-  X,
-  CheckCircle2,
   Camera,
+  CheckCircle2,
+  Coffee,
+  Coins,
+  Heart,
+  ShieldCheck,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
@@ -19,7 +17,6 @@ export const VerifiedPerksModal: React.FC = () => {
     setVerifiedModalOpen,
     setFaceModalOpen,
     setWalletModalOpen,
-    setTrueLoveModalOpen,
     user,
   } = useApp();
 
@@ -30,24 +27,19 @@ export const VerifiedPerksModal: React.FC = () => {
 
   const corePerks = [
     {
+      icon: Coffee,
+      title: 'Meet n Greet',
+      desc: 'Meet and connect with verified people for real conversations & hangouts.',
+    },
+    {
       icon: Heart,
-      title: 'Unlock TrueLove Mode',
-      desc: 'Access the verified-only dating mode with profile cards, compatibility scores, icebreakers, and opposite verified gender search filters.',
+      title: 'Matrimonial',
+      desc: 'Serious, verified matchmaking to find a compatible life partner.',
     },
     {
-      icon: Sparkles,
-      title: 'Verified Blue/Emerald Badge & Priority Matching',
-      desc: 'Stand out with a trusted Verified badge in every chat and get matched faster in verified priority queues.',
-    },
-    {
-      icon: PhoneCall,
-      title: 'HD Voice & Video Calls + Voice Messages',
-      desc: 'Unlock crisp peer-to-peer WebRTC voice/video calling and instant voice messages with verified partners.',
-    },
-    {
-      icon: History,
-      title: 'Saved Chat History & Faster Friend Unlock',
-      desc: 'Browse your full saved conversation logs, replay voice notes, and unlock Stay-in-Touch friends seamlessly.',
+      icon: ShieldCheck,
+      title: 'Verification Badge',
+      desc: 'Unlocked all features',
     },
   ];
 
@@ -75,7 +67,7 @@ export const VerifiedPerksModal: React.FC = () => {
               <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                 {isVerified
                   ? `Verified ${user?.verifiedGender === 'female' ? 'Female' : 'Male'} · Est. Age ${user?.estimatedAge || '18+'}`
-                  : 'Tinder-style live biometric face scan & gender detection'}
+                  : 'Live biometric face scan & gender verification'}
               </p>
             </div>
           </div>
@@ -88,39 +80,25 @@ export const VerifiedPerksModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Verified Status Badge Summary */}
         {isVerified && (
           <div
-            className="mb-4 flex items-center justify-between rounded-2xl p-3.5"
+            className="mb-4 flex items-center gap-2.5 rounded-2xl p-3.5"
             style={{ backgroundColor: 'var(--accent-soft)', border: '1px solid var(--border-strong)' }}
           >
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="h-5 w-5" style={{ color: 'var(--accent)' }} />
-              <div className="text-xs">
-                <div className="font-bold">
-                  Identity Verified ({user?.verifiedGender === 'female' ? 'Female' : 'Male'})
-                </div>
-                <div style={{ color: 'var(--text-secondary)' }}>
-                  Confidence: {Math.round((user?.verificationConfidence || 0.94) * 100)}% · TrueLove Unlocked
-                </div>
+            <CheckCircle2 className="h-5 w-5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <div className="text-xs">
+              <div className="font-bold">
+                Identity Verified ({user?.verifiedGender === 'female' ? 'Female' : 'Male'})
+              </div>
+              <div style={{ color: 'var(--text-secondary)' }}>
+                Confidence: {Math.round((user?.verificationConfidence || 0.94) * 100)}% · Unlocked all features
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setVerifiedModalOpen(false);
-                setTrueLoveModalOpen(true);
-              }}
-              className="rounded-xl px-3 py-1.5 text-xs font-bold ts-btn-primary cursor-pointer"
-            >
-              TrueLove Profile
-            </button>
           </div>
         )}
 
-        {/* Verified Status Perks Section */}
         <div className="mb-2 text-xs font-bold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-          Verified Status Perks
+          Verified Perks
         </div>
 
         <div className="space-y-2.5">
@@ -159,8 +137,7 @@ export const VerifiedPerksModal: React.FC = () => {
                 </div>
                 <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                   Exclusive reward perk for Female Verified Users: earn real BDT rewards automatically
-                  for every active chat message (৳0.75), voice note (৳3.00), voice call (৳5/min),
-                  video call (৳10/min), and TrueLove match bonus (৳10). Withdraw via bKash or Nagad!
+                  for active chats, voice notes, voice calls, and video calls. Withdraw via bKash or Nagad!
                 </p>
 
                 {isVerifiedFemale && (
@@ -181,7 +158,6 @@ export const VerifiedPerksModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Action CTA */}
         <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
           <button
             type="button"

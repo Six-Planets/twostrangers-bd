@@ -67,9 +67,9 @@ export class MatchmakingManager {
 
     const candidateUser = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(candidate.userId));
 
-    // Validate TrueLove requirements: must be face verified
-    if (candidate.mode === 'truelove' && !candidateUser?.is_verified) {
-      return { error: 'Face Verification is required to enter TrueLove mode.' };
+    const isVerifiedMode = candidate.mode === 'truelove' || candidate.mode === 'meetngreet' || candidate.mode === 'matrimonial';
+    if (isVerifiedMode && !candidateUser?.is_verified) {
+      return { error: 'Account verification is necessary for the safety/security of users on 2 strangers' };
     }
 
     for (let i = 0; i < this.queue.length; i++) {
@@ -85,9 +85,9 @@ export class MatchmakingManager {
       // Block check
       if (isBlockedBetween(candidate.userId, peer.userId)) continue;
 
-      // TrueLove opposite verified gender filtering
+      // Verified modes filtering
       const peerUser = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(peer.userId));
-      if (candidate.mode === 'truelove') {
+      if (isVerifiedMode) {
         if (!peerUser?.is_verified) continue;
 
         const candGender = candidateUser?.verified_gender;
@@ -109,7 +109,7 @@ export class MatchmakingManager {
       this.queue.splice(i, 1);
 
       let compat = null;
-      if (candidate.mode === 'truelove') {
+      if (candidate.mode === 'truelove' || candidate.mode === 'matrimonial') {
         compat = computeCompatibility(candidateUser, peerUser);
       }
 

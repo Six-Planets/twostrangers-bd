@@ -1,5 +1,5 @@
 export type ThemeMode = 'dark' | 'light';
-export type ChatMode = 'random' | 'truelove';
+export type ChatMode = 'random' | 'meetngreet' | 'matrimonial' | 'truelove';
 export type RegionFilter = 'worldwide' | 'bangladesh';
 export type GenderFilter = 'opposite' | 'all' | 'female' | 'male';
 
