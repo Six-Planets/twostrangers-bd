@@ -262,7 +262,7 @@ export const FaceVerificationModal: React.FC = () => {
         body: JSON.stringify({
           deviceId,
           token: cleaned,
-          genderHint: analysis?.gender || selectedGender,
+          ...(analysis?.gender ? { genderHint: analysis.gender } : {}),
         }),
       });
       const data = await res.json();
