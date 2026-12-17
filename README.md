@@ -1,23 +1,15 @@
-# Two Strangers — Full-Stack Replica + Phase 2
+# Two Strangers BD (2 Strangers Bangladesh)
 
-Complete full-stack replica of **Two Strangers** (`https://twostrangers.bd/`) with persistent SQLite chat history, real-time Socket.IO matchmaking, WebRTC voice & video calls, voice messages, Tinder-style Face Verification (`@vladmandic/face-api`), TrueLove dating mode (opposite verified gender matching), and the Female Verified **Chat to Earn** reward system.
+**Live App:** [https://twostrangersbd.vercel.app/](https://twostrangersbd.vercel.app/)
 
-## Quick Start (Localhost)
+Two Strangers BD (`2 Strangers` / `2 Strangers BD` / `Two Strangers Bangladesh`) is a fast, mobile-first anonymous stranger chat platform built for Bangladesh and worldwide users.
 
-```bash
-npm install
-npm run build
-npm start
-```
+## Key Features
+- **Instant 1-on-1 Random Stranger Chat** — Choose **Only Bangladesh** or **Worldwide**, no signup required.
+- **Verified Voice & Video Calls** — Real peer-to-peer WebRTC audio and video calling.
+- **Voice Messages & 25 MB Media Sharing** — Share voice notes, images, and videos up to 25 MB.
+- **NID / Passport + Face Verification** — Free eKYC verification with personal SMS verification tokens.
+- **Verified Perks** — Meet n Greet, Matrimonial, Verification Badge, and **Chat to Earn** (bKash / Nagad payouts for Female Verified Users).
+- **Safety & Moderation** — Real-time PII filter, strike system, 30-day blocks, and reporting.
 
-Open `http://localhost:3001` in your browser.
-
-For hot-reloading development:
-```bash
-npm run dev
-```
-
-## Production Deployment
-
-- **Docker**: `docker compose up -d --build`
-- **Render / Railway / Fly.io**: Uses `render.yaml` or `Dockerfile` (`npm install && npm run build`, start `node server/index.js`).
+Visit [Two Strangers BD](https://twostrangersbd.vercel.app/) to start chatting now.
