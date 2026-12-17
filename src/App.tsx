@@ -17,6 +17,9 @@ const EarningsWalletModal = lazy(() =>
 const TrueLoveProfileModal = lazy(() =>
   import('./components/TrueLoveProfileModal').then((m) => ({ default: m.TrueLoveProfileModal }))
 );
+const ShopModal = lazy(() =>
+  import('./components/ShopModal').then((m) => ({ default: m.ShopModal }))
+);
 
 const HistoryPage = lazy(() =>
   import('./pages/HistoryPage').then((m) => ({ default: m.HistoryPage }))
@@ -76,6 +79,7 @@ export const App: React.FC = () => {
           <FaceVerificationModal />
           <EarningsWalletModal />
           <TrueLoveProfileModal />
+          <ShopModal />
         </Suspense>
 
         <FriendsModal />

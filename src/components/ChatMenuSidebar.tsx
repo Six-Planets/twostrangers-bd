@@ -7,6 +7,7 @@ import {
   Heart,
   Lock,
   ShieldCheck,
+  ShoppingBag,
   Users,
   Wallet,
   X,
@@ -37,7 +38,7 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
     setFriendsModalOpen,
     setVerifiedModalOpen,
     setMeetModalOpen,
-    setMeetModalTab,
+    setShopModalOpen,
   } = useApp();
 
   const isVerified = Boolean(user?.isVerified);
@@ -109,7 +110,6 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
             onClick={() => {
               if (!isVerified) return requireVerification();
               onClose();
-              setMeetModalTab('setup');
               setMeetModalOpen(true);
             }}
             className="flex w-full items-start gap-3 rounded-2xl p-3 text-left ts-surface transition hover:border-emerald-400/40 cursor-pointer"
@@ -252,25 +252,43 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
             </div>
           </button>
 
-          {isVerified && (
+          {/* Last Section in Menu: Shop (Buy Tokens) */}
+          <div className="pt-2">
+            <div
+              className="mb-2 px-1 text-[11px] font-bold uppercase tracking-wider"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              Shop
+            </div>
             <button
               type="button"
               onClick={() => {
+                if (!isVerified) return requireVerification();
                 onClose();
-                setMeetModalTab('shop');
-                setMeetModalOpen(true);
+                setShopModalOpen(true);
               }}
-              className="flex w-full items-center justify-between rounded-2xl p-3 text-left ts-surface hover:opacity-90 cursor-pointer"
+              className="flex w-full items-start gap-3 rounded-2xl p-3 text-left ts-surface transition hover:border-amber-400/50 cursor-pointer"
             >
-              <span className="inline-flex items-center gap-2 text-xs font-extrabold">
-                <Coins className="h-4 w-4 text-amber-300" />
-                Token Balance
-              </span>
-              <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-extrabold text-amber-300">
-                {user?.tokenBalance || 0} Tokens · Top up
-              </span>
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-400/20 text-amber-300">
+                <ShoppingBag className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold">Token Shop</span>
+                  {isVerified ? (
+                    <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
+                      {user?.tokenBalance || 0} Tokens
+                    </span>
+                  ) : (
+                    <Lock className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                  )}
+                </div>
+                <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                  Buy tokens via bKash, Nagad or Rocket for Paid Meet n Greet priority.
+                </p>
+              </div>
             </button>
-          )}
+          </div>
         </div>
 
         <div className="pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>

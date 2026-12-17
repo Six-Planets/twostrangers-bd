@@ -198,8 +198,7 @@ export const HomePage: React.FC = () => {
     theme,
     toggleTheme,
     setNeedVerificationOpen,
-    setMeetModalOpen,
-    setMeetModalTab,
+    setShopModalOpen,
     refreshFriends,
   } = useApp();
 
@@ -1052,13 +1051,10 @@ export const HomePage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setMeetModalTab('shop');
-                      setMeetModalOpen(true);
-                    }}
+                    onClick={() => setShopModalOpen(true)}
                     className="rounded-xl py-2 text-[11px] font-bold ts-surface cursor-pointer"
                   >
-                    Buy Tokens ({user?.tokenBalance || 0})
+                    Open Shop ({user?.tokenBalance || 0})
                   </button>
                 </div>
               </div>

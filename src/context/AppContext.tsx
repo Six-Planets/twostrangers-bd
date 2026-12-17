@@ -40,8 +40,8 @@ interface AppContextValue {
   setFriendsModalOpen: (open: boolean) => void;
   meetModalOpen: boolean;
   setMeetModalOpen: (open: boolean) => void;
-  meetModalTab: 'setup' | 'shop';
-  setMeetModalTab: (tab: 'setup' | 'shop') => void;
+  shopModalOpen: boolean;
+  setShopModalOpen: (open: boolean) => void;
   earnToast: { amountBdt: number; description: string } | null;
 }
 
@@ -61,7 +61,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [trueLoveModalOpen, setTrueLoveModalOpen] = useState(false);
   const [friendsModalOpen, setFriendsModalOpen] = useState(false);
   const [meetModalOpen, setMeetModalOpen] = useState(false);
-  const [meetModalTab, setMeetModalTab] = useState<'setup' | 'shop'>('setup');
+  const [shopModalOpen, setShopModalOpen] = useState(false);
   const [earnToast, setEarnToast] = useState<{ amountBdt: number; description: string } | null>(null);
 
   useEffect(() => {
@@ -186,8 +186,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     socket.on('tokens:insufficient', () => {
-      setMeetModalTab('shop');
-      setMeetModalOpen(true);
+      setMeetModalOpen(false);
+      setShopModalOpen(true);
     });
 
     socket.on('earnings:credited', (reward) => {
@@ -269,8 +269,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setFriendsModalOpen,
         meetModalOpen,
         setMeetModalOpen,
-        meetModalTab,
-        setMeetModalTab,
+        shopModalOpen,
+        setShopModalOpen,
         earnToast,
       }}
     >
