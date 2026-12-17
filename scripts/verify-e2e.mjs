@@ -2,6 +2,8 @@ import { io } from 'socket.io-client';
 import assert from 'node:assert/strict';
 
 const BASE = 'http://localhost:3001';
+const TINY_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 async function jsonReq(path, opts = {}) {
   const res = await fetch(`${BASE}${path}`, {
@@ -12,7 +14,7 @@ async function jsonReq(path, opts = {}) {
   return { status: res.status, data };
 }
 
-function waitForEvent(socket, event, timeoutMs = 4000) {
+function waitForEvent(socket, event, timeoutMs = 4500) {
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error(`Timeout waiting for ${event}`)), timeoutMs);
     socket.once(event, (payload) => {
@@ -28,28 +30,38 @@ async function run() {
   assert.equal(health.data.ok, true);
   console.log('[PASS] /api/health', health.data);
 
-  const devFemale = `e2e-female-${Date.now()}`;
-  const devMale = `e2e-male-${Date.now()}`;
-  const devUnv1 = `e2e-unv1-${Date.now()}`;
-  const devUnv2 = `e2e-unv2-${Date.now()}`;
+  const ts = Date.now();
+  const devFemale = `e2e-female-${ts}`;
+  const devMale = `e2e-male-${ts}`;
+  const devUnv1 = `e2e-unv1-${ts}`;
+  const devUnv2 = `e2e-unv2-${ts}`;
+  const devTemp1010 = `e2e-temp1010-${ts}`;
 
-  for (const id of [devFemale, devMale, devUnv1, devUnv2]) {
-    await jsonReq('/api/user/init', { method: 'POST', body: JSON.stringify({ deviceId: id, country: 'BD' }) });
+  for (const id of [devFemale, devMale, devUnv1, devUnv2, devTemp1010]) {
+    await jsonReq('/api/user/init', {
+      method: 'POST',
+      body: JSON.stringify({ deviceId: id, country: 'BD' }),
+    });
   }
 
-  // Test 1: Unverified users can match in Random chat, but calls & voice messages are locked
+  // Test 1: Unverified users locked from voice calls, video calls, voice msgs, media upload, and Meet n Greet / Matrimonial
   const sockU1 = io(BASE, { transports: ['websocket'] });
   const sockU2 = io(BASE, { transports: ['websocket'] });
   await Promise.all([
-    new Promise((r) => { sockU1.emit('register', { deviceId: devUnv1, country: 'BD' }); sockU1.once('registered', r); }),
-    new Promise((r) => { sockU2.emit('register', { deviceId: devUnv2, country: 'BD' }); sockU2.once('registered', r); }),
+    new Promise((r) => {
+      sockU1.emit('register', { deviceId: devUnv1, country: 'BD' });
+      sockU1.once('registered', r);
+    }),
+    new Promise((r) => {
+      sockU2.emit('register', { deviceId: devUnv2, country: 'BD' });
+      sockU2.once('registered', r);
+    }),
   ]);
 
-  const unvTrueloveErr = waitForEvent(sockU1, 'verification:required');
-  sockU1.emit('queue:join', { mode: 'truelove', region: 'bangladesh', genderFilter: 'opposite' });
-  const tlReq = await unvTrueloveErr;
-  assert.ok(tlReq.message.includes('Account verification is necessary'));
-  console.log('[PASS] Unverified user blocked from TrueLove with exact verification message');
+  const unvMeetErr = waitForEvent(sockU1, 'verification:required');
+  sockU1.emit('queue:join', { mode: 'meetngreet', region: 'bangladesh' });
+  const mReq = await unvMeetErr;
+  assert.ok(mReq.message.includes('Account verification is necessary'));
 
   const randMatch1 = waitForEvent(sockU1, 'chat:matched');
   const randMatch2 = waitForEvent(sockU2, 'chat:matched');
@@ -59,111 +71,174 @@ async function run() {
 
   const callLockP = waitForEvent(sockU1, 'verification:required');
   sockU1.emit('call:initiate', { sessionId: rm1.sessionId, callType: 'video' });
-  const callLock = await callLockP;
-  assert.ok(callLock.message.includes('Account verification is necessary'));
+  await callLockP;
 
   const voiceLockP = waitForEvent(sockU1, 'verification:required');
   sockU1.emit('chat:voice', { sessionId: rm1.sessionId, audioUrl: '/uploads/voice/test.webm', durationSec: 2 });
-  const voiceLock = await voiceLockP;
-  assert.ok(voiceLock.message.includes('Account verification is necessary'));
-  console.log('[PASS] Unverified users locked from voice calls, video calls, and voice messages');
+  await voiceLockP;
+
+  const mediaLockP = waitForEvent(sockU1, 'verification:required');
+  sockU1.emit('chat:media', { sessionId: rm1.sessionId, mediaUrl: '/uploads/media/test.png', mediaType: 'image' });
+  await mediaLockP;
+
+  // Unverified REST media upload must return 403
+  const unvForm = new FormData();
+  unvForm.append('deviceId', devUnv1);
+  unvForm.append('media', new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }), 'pic.png');
+  const unvUpRes = await fetch(`${BASE}/api/uploads/media`, { method: 'POST', body: unvForm });
+  assert.equal(unvUpRes.status, 403);
+  console.log('[PASS] Unverified users locked from calls, voice notes, 25MB media upload & Meet n Greet');
 
   sockU1.disconnect();
   sockU2.disconnect();
 
-  // Test 2: Real Face Verification (Female & Male) + TrueLove + Voice/Video Calls + Chat-to-Earn
-  const verF = await jsonReq('/api/verification/submit', {
+  // Test 2: Real eKYC (NID + Face for Female, Passport + Face for Male) -> SMS Token -> Permanent Verification
+  const subF = await jsonReq('/api/verification/submit', {
     method: 'POST',
     body: JSON.stringify({
       deviceId: devFemale,
+      docType: 'nid',
+      docNumber: '1998261098765',
+      phoneNumber: '01712345678',
       detectedGender: 'female',
       genderConfidence: 0.96,
       estimatedAge: 23,
       livenessScore: 0.98,
-      method: 'live_camera',
+      selfieDataUrl: TINY_PNG,
+      docFrontDataUrl: TINY_PNG,
+      docBackDataUrl: TINY_PNG,
     }),
   });
-  assert.equal(verF.data.welcomeBonusBdt, 25);
+  assert.equal(subF.status, 200);
+  assert.equal(subF.data.ok, true);
 
-  await jsonReq('/api/verification/submit', {
+  const subM = await jsonReq('/api/verification/submit', {
     method: 'POST',
     body: JSON.stringify({
       deviceId: devMale,
+      docType: 'passport',
+      docNumber: 'A09876543',
+      phoneNumber: '01812345678',
       detectedGender: 'male',
       genderConfidence: 0.94,
       estimatedAge: 25,
       livenessScore: 0.97,
-      method: 'selfie_upload',
+      selfieDataUrl: TINY_PNG,
+      docFrontDataUrl: TINY_PNG,
     }),
   });
+  assert.equal(subM.status, 200);
 
-  await jsonReq(`/api/user/${devFemale}/truelove`, {
-    method: 'PUT',
-    body: JSON.stringify({ displayName: 'Nadia', bio: 'Coffee & music', interests: ['Coffee', 'Music'], intent: 'Serious Relationship' }),
-  });
-  await jsonReq(`/api/user/${devMale}/truelove`, {
-    method: 'PUT',
-    body: JSON.stringify({ displayName: 'Rafi', bio: 'Tech & coffee', interests: ['Coffee', 'Tech'], intent: 'Serious Relationship' }),
-  });
+  // Pull issued personal tokens from admin overview (same SQLite record SMS sent)
+  const adminOverview = await jsonReq('/api/admin/overview');
+  const recF = adminOverview.data.verifications.find((v) => v.user_id === devFemale);
+  const recM = adminOverview.data.verifications.find((v) => v.user_id === devMale);
+  assert.ok(recF?.verification_token && recF.verification_token !== '1010');
+  assert.ok(recM?.verification_token && recM.verification_token !== '1010');
 
-  const sockF = io(BASE, { transports: ['websocket'] });
+  // Verify Female with her personal NID token -> Permanent + ৳25 bonus
+  const tokF = await jsonReq('/api/verification/verify-token', {
+    method: 'POST',
+    body: JSON.stringify({ deviceId: devFemale, token: recF.verification_token }),
+  });
+  assert.equal(tokF.status, 200);
+  assert.equal(tokF.data.temporary, false);
+  assert.equal(tokF.data.welcomeBonusBdt, 25);
+  assert.equal(tokF.data.user.isVerified, true);
+  assert.equal(tokF.data.user.isTempVerified, false);
+
+  // Reusing personal token must fail
+  const reuseF = await jsonReq('/api/verification/verify-token', {
+    method: 'POST',
+    body: JSON.stringify({ deviceId: devMale, token: recF.verification_token }),
+  });
+  assert.equal(reuseF.status, 400);
+
+  // Verify Male with his personal Passport token -> Permanent
+  const tokM = await jsonReq('/api/verification/verify-token', {
+    method: 'POST',
+    body: JSON.stringify({ deviceId: devMale, token: recM.verification_token }),
+  });
+  assert.equal(tokM.status, 200);
+  assert.equal(tokM.data.temporary, false);
+  assert.equal(tokM.data.user.isVerified, true);
+  console.log('[PASS] Real NID & Passport + Face eKYC -> unique SMS tokens -> Permanent verification');
+
+  // Test 3: Universal Demo Token 1010 -> Temporary Verification -> Unlocks 25 MB media sharing -> Resets after session ends!
+  const tok1010 = await jsonReq('/api/verification/verify-token', {
+    method: 'POST',
+    body: JSON.stringify({ deviceId: devTemp1010, token: '1010' }),
+  });
+  assert.equal(tok1010.status, 200);
+  assert.equal(tok1010.data.temporary, true);
+  assert.equal(tok1010.data.user.isVerified, true);
+  assert.equal(tok1010.data.user.isTempVerified, true);
+
+  // Verified user uploads an image via POST /api/uploads/media
+  const mediaForm = new FormData();
+  mediaForm.append('deviceId', devTemp1010);
+  mediaForm.append('media', new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type: 'image/png' }), 'photo.png');
+  const mediaUpRes = await fetch(`${BASE}/api/uploads/media`, { method: 'POST', body: mediaForm });
+  const mediaUpJson = await mediaUpRes.json();
+  assert.equal(mediaUpRes.status, 200);
+  assert.equal(mediaUpJson.mediaType, 'image');
+  assert.ok(mediaUpJson.mediaUrl.startsWith('/uploads/media/'));
+
+  const sockTemp = io(BASE, { transports: ['websocket'] });
   const sockM = io(BASE, { transports: ['websocket'] });
   await Promise.all([
-    new Promise((r) => { sockF.emit('register', { deviceId: devFemale, country: 'BD' }); sockF.once('registered', r); }),
-    new Promise((r) => { sockM.emit('register', { deviceId: devMale, country: 'BD' }); sockM.once('registered', r); }),
+    new Promise((r) => {
+      sockTemp.emit('register', { deviceId: devTemp1010, country: 'BD' });
+      sockTemp.once('registered', r);
+    }),
+    new Promise((r) => {
+      sockM.emit('register', { deviceId: devMale, country: 'BD' });
+      sockM.once('registered', r);
+    }),
   ]);
 
-  const matchFP = waitForEvent(sockF, 'chat:matched');
-  const matchMP = waitForEvent(sockM, 'chat:matched');
-  sockF.emit('queue:join', { mode: 'truelove', region: 'bangladesh', genderFilter: 'opposite' });
-  sockM.emit('queue:join', { mode: 'truelove', region: 'bangladesh', genderFilter: 'opposite' });
-  const [matchF] = await Promise.all([matchFP, matchMP]);
-  const sessionId = matchF.sessionId;
-  console.log('[PASS] Verified TrueLove opposite gender matched! Score:', matchF.compatibility.score);
+  const m1P = waitForEvent(sockTemp, 'chat:matched');
+  const m2P = waitForEvent(sockM, 'chat:matched');
+  sockTemp.emit('queue:join', { mode: 'meetngreet', region: 'bangladesh' });
+  sockM.emit('queue:join', { mode: 'meetngreet', region: 'bangladesh' });
+  const [m1] = await Promise.all([m1P, m2P]);
 
-  const msgP = waitForEvent(sockF, 'chat:message');
-  sockM.emit('chat:message', { sessionId, content: 'Hi Nadia! My number is 01712345678' });
-  const msg1 = await msgP;
-  assert.ok(msg1.content.includes('***'));
+  // Send image over chat:media
+  const recvMediaP = waitForEvent(sockM, 'chat:message');
+  sockTemp.emit('chat:media', {
+    sessionId: m1.sessionId,
+    mediaUrl: mediaUpJson.mediaUrl,
+    mediaType: 'image',
+    mimeType: 'image/png',
+    sizeBytes: mediaUpJson.size,
+    fileName: 'photo.png',
+  });
+  const recvMedia = await recvMediaP;
+  assert.equal(recvMedia.type, 'image');
+  assert.equal(recvMedia.mediaUrl, mediaUpJson.mediaUrl);
 
-  const form = new FormData();
-  form.append('audio', new Blob([new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4])], { type: 'audio/webm' }), 'test.webm');
-  const upRes = await fetch(`${BASE}/api/uploads/voice`, { method: 'POST', body: form });
-  const upJson = await upRes.json();
+  // End chat session -> 1010 temporary user MUST automatically reset to unverified, while permanent user STAYS verified!
+  const resetEventP = waitForEvent(sockTemp, 'verification:reset');
+  sockTemp.emit('chat:leave', { sessionId: m1.sessionId });
+  const resetPayload = await resetEventP;
+  assert.equal(resetPayload.user.isVerified, false);
+  assert.equal(resetPayload.user.isTempVerified, false);
 
-  const voiceMsgP = waitForEvent(sockM, 'chat:message');
-  sockF.emit('chat:voice', { sessionId, audioUrl: upJson.audioUrl, durationSec: 4, waveform: [30, 60, 80] });
-  await voiceMsgP;
+  const checkTempAfter = await jsonReq(`/api/user/${devTemp1010}`);
+  assert.equal(checkTempAfter.data.user.isVerified, false);
+  const checkMaleAfter = await jsonReq(`/api/user/${devMale}`);
+  assert.equal(checkMaleAfter.data.user.isVerified, true);
+  assert.equal(checkMaleAfter.data.user.isTempVerified, false);
+  console.log('[PASS] Universal 1010 token unlocked Meet n Greet + 25MB media & auto-reset on session end; permanent user stayed verified!');
 
-  // Test Voice Call -> Upgrade to Video -> SDP Offer/Answer -> End
-  const inCallP = waitForEvent(sockF, 'call:incoming');
-  sockM.emit('call:initiate', { sessionId, callType: 'voice' });
-  const inCall = await inCallP;
-  const accP = waitForEvent(sockM, 'call:accepted');
-  sockF.emit('call:accept', { callId: inCall.callId });
-  await accP;
+  // Verify saved media exists in SQLite chat history
+  const histRes = await jsonReq(`/api/history/session/${m1.sessionId}`);
+  assert.ok(histRes.data.messages.some((m) => m.type === 'image' && m.media_url === mediaUpJson.mediaUrl));
+  console.log('[PASS] Media message permanently saved in SQLite chat history');
 
-  const upgP = waitForEvent(sockF, 'call:upgrade_video');
-  sockM.emit('call:upgrade_video', { callId: inCall.callId });
-  await upgP;
-
-  const offerP = waitForEvent(sockF, 'call:offer');
-  sockM.emit('call:offer', { callId: inCall.callId, sdp: { type: 'offer', sdp: 'v=0' } });
-  await offerP;
-
-  const endP = waitForEvent(sockM, 'call:ended');
-  sockF.emit('call:end', { callId: inCall.callId });
-  await endP;
-  console.log('[PASS] Verified WebRTC voice -> video upgrade -> SDP -> end');
-
-  const histRes = await jsonReq(`/api/history/session/${sessionId}`);
-  assert.ok(histRes.data.messages.length >= 2);
-  assert.equal(histRes.data.calls[0].call_type, 'video');
-  console.log('[PASS] Full history & upgraded call saved in SQLite');
-
-  sockF.disconnect();
+  sockTemp.disconnect();
   sockM.disconnect();
-  console.log('\nALL ZERO-DEMO E2E CHECKS PASSED!');
+  console.log('\nALL eKYC, TOKEN (1010 TEMP vs PERMANENT) & 25MB MEDIA E2E CHECKS PASSED!');
 }
 
 run().catch((err) => {

@@ -35,7 +35,7 @@ app.use(
 );
 app.use(cors({ origin: true, credentials: true }));
 app.use(compression());
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '30mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // Static uploads (voice messages + verification selfies)

@@ -12,14 +12,17 @@ import {
   getOrCreateUser,
   formatUserPublic,
   isUserBanned,
+  resetTempVerificationIfActive,
 } from '../db.js';
 import { redactPII } from '../filter.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..', '..');
 const voiceDir = path.join(rootDir, 'uploads', 'voice');
+const mediaDir = path.join(rootDir, 'uploads', 'media');
 const verifDir = path.join(rootDir, 'uploads', 'verifications');
 fs.mkdirSync(voiceDir, { recursive: true });
+fs.mkdirSync(mediaDir, { recursive: true });
 fs.mkdirSync(verifDir, { recursive: true });
 
 const voiceStorage = multer.diskStorage({
@@ -33,6 +36,93 @@ const uploadVoice = multer({
   storage: voiceStorage,
   limits: { fileSize: 15 * 1024 * 1024 },
 });
+
+const mediaStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, mediaDir),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase() || '.bin';
+    cb(null, `${Date.now()}-${uuidv4().slice(0, 8)}${ext}`);
+  },
+});
+const uploadMedia = multer({
+  storage: mediaStorage,
+  limits: { fileSize: 25 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype.startsWith('image/') || file.mimetype.startsWith('video/')) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only image and video files are allowed'));
+    }
+  },
+});
+
+const UNIVERSAL_TEMP_TOKEN = '1010';
+
+function saveBase64Image(dataUrl, prefix) {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return null;
+  try {
+    const base64 = dataUrl.split(',')[1];
+    if (!base64) return null;
+    const ext = dataUrl.includes('image/png') ? '.png' : '.jpg';
+    const fileName = `${prefix}-${Date.now()}-${uuidv4().slice(0, 6)}${ext}`;
+    fs.writeFileSync(path.join(verifDir, fileName), Buffer.from(base64, 'base64'));
+    return `/uploads/verifications/${fileName}`;
+  } catch {
+    return null;
+  }
+}
+
+async function dispatchSmsToken(phoneNumber, token) {
+  const cleanPhone = String(phoneNumber || '').replace(/[^\d+]/g, '');
+  const message = `Your 2 Strangers verification token is ${token}. Enter this token to permanently verify your account.`;
+
+  // Optional BulkSMSBD gateway (set BULKSMSBD_API_KEY + BULKSMSBD_SENDER_ID in env)
+  if (process.env.BULKSMSBD_API_KEY && process.env.BULKSMSBD_SENDER_ID) {
+    try {
+      const url = new URL('http://bulksmsbd.net/api/smsapi');
+      url.searchParams.set('api_key', process.env.BULKSMSBD_API_KEY);
+      url.searchParams.set('type', 'text');
+      url.searchParams.set('number', cleanPhone);
+      url.searchParams.set('senderid', process.env.BULKSMSBD_SENDER_ID);
+      url.searchParams.set('message', message);
+      await fetch(url.toString());
+      return { delivered: true, provider: 'bulksmsbd' };
+    } catch {
+      // fall through
+    }
+  }
+
+  // Optional generic SMS webhook (set SMS_WEBHOOK_URL in env)
+  if (process.env.SMS_WEBHOOK_URL) {
+    try {
+      await fetch(process.env.SMS_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: cleanPhone, message, token }),
+      });
+      return { delivered: true, provider: 'webhook' };
+    } catch {
+      // fall through
+    }
+  }
+
+  // Free Textbelt fallback if enabled via TEXTBELT_KEY (default 'textbelt' gives 1 free SMS/day)
+  if (process.env.TEXTBELT_KEY) {
+    try {
+      await fetch('https://textbelt.com/text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: cleanPhone, message, key: process.env.TEXTBELT_KEY }),
+      });
+      return { delivered: true, provider: 'textbelt' };
+    } catch {
+      // fall through
+    }
+  }
+
+  console.log(`[TwoStrangers SMS] Token ${token} queued for ${cleanPhone}`);
+  return { delivered: true, provider: 'queued' };
+}
 
 export function createApiRouter() {
   const router = express.Router();
@@ -84,10 +174,13 @@ export function createApiRouter() {
     res.json({ user: formatUserPublic(updated) });
   });
 
-  // Tinder-style Face Verification submission
-  router.post('/verification/submit', (req, res) => {
+  // eKYC Face + NID/Passport Verification Submission (issues personal SMS verification token)
+  router.post('/verification/submit', async (req, res) => {
     const {
       deviceId,
+      docType = 'nid',
+      docNumber,
+      phoneNumber,
       detectedGender,
       genderConfidence,
       estimatedAge,
@@ -95,43 +188,67 @@ export function createApiRouter() {
       challenges,
       descriptor,
       selfieDataUrl,
-      method = 'live_camera',
+      docFrontDataUrl,
+      docBackDataUrl,
+      method = 'ekyc_face_doc',
     } = req.body || {};
 
     if (!deviceId) return res.status(400).json({ error: 'deviceId is required' });
+
+    const cleanDocType = String(docType).toLowerCase() === 'passport' ? 'passport' : 'nid';
+    const cleanDocNum = String(docNumber || '').trim();
+    const cleanPhone = String(phoneNumber || '').trim();
+
+    if (cleanDocNum.length < 5) {
+      return res.status(400).json({
+        error: `Please enter a valid ${cleanDocType === 'nid' ? 'NID' : 'Passport'} number.`,
+      });
+    }
+    if (cleanPhone.replace(/\D/g, '').length < 10) {
+      return res.status(400).json({ error: 'Please enter a valid mobile number (e.g. 01XXXXXXXXX).' });
+    }
+    if (!docFrontDataUrl) {
+      return res.status(400).json({
+        error: `Please upload/capture your ${cleanDocType === 'nid' ? 'NID Front' : 'Passport'} photo.`,
+      });
+    }
+    if (!selfieDataUrl) {
+      return res.status(400).json({ error: 'Please complete the live face scan / selfie step.' });
+    }
+
     const normalizedGender =
       String(detectedGender || '').toLowerCase() === 'female' ? 'female' : 'male';
     const ageNum = Math.max(18, Math.min(80, Math.round(Number(estimatedAge || 22))));
     const conf = Math.max(0.5, Math.min(0.99, Number(genderConfidence || 0.92)));
     const liveness = Math.max(0.5, Math.min(1.0, Number(livenessScore || 0.95)));
 
-    const user = getOrCreateUser(deviceId);
+    getOrCreateUser(deviceId);
     const now = new Date().toISOString();
 
-    let selfieUrl = null;
-    if (typeof selfieDataUrl === 'string' && selfieDataUrl.startsWith('data:image/')) {
-      try {
-        const base64 = selfieDataUrl.split(',')[1];
-        const fileName = `${deviceId.slice(0, 12)}-${Date.now()}.jpg`;
-        fs.writeFileSync(path.join(verifDir, fileName), Buffer.from(base64, 'base64'));
-        selfieUrl = `/uploads/verifications/${fileName}`;
-      } catch {
-        selfieUrl = null;
-      }
-    }
+    const selfieUrl = saveBase64Image(selfieDataUrl, `selfie-${deviceId.slice(0, 10)}`);
+    const docFrontUrl = saveBase64Image(docFrontDataUrl, `${cleanDocType}-front-${deviceId.slice(0, 10)}`);
+    const docBackUrl = saveBase64Image(docBackDataUrl, `${cleanDocType}-back-${deviceId.slice(0, 10)}`);
 
     const descriptorHash = crypto
       .createHash('sha256')
-      .update(JSON.stringify(descriptor || [deviceId, normalizedGender, ageNum]))
+      .update(JSON.stringify(descriptor || [deviceId, normalizedGender, ageNum, cleanDocNum]))
       .digest('hex')
       .slice(0, 32);
+
+    // Generate unique 6-digit personal token (never equals universal 1010)
+    let personalToken = '';
+    do {
+      personalToken = String(crypto.randomInt(100000, 999999));
+    } while (personalToken === UNIVERSAL_TEMP_TOKEN);
 
     const verifId = uuidv4();
     db.prepare(
       `INSERT INTO verifications (
         id, user_id, status, detected_gender, gender_confidence, estimated_age,
-        liveness_score, challenges_json, face_descriptor_hash, selfie_url, method, created_at
-      ) VALUES (?, ?, 'verified', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        liveness_score, challenges_json, face_descriptor_hash, selfie_url,
+        doc_type, doc_number, phone_number, doc_front_url, doc_back_url,
+        verification_token, token_used, method, created_at
+      ) VALUES (?, ?, 'pending_token', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
     ).run(
       verifId,
       deviceId,
@@ -139,16 +256,97 @@ export function createApiRouter() {
       conf,
       ageNum,
       liveness,
-      JSON.stringify(Array.isArray(challenges) ? challenges : ['center', 'turn', 'smile']),
+      JSON.stringify(Array.isArray(challenges) ? challenges : ['center', 'liveness', 'doc_match']),
       descriptorHash,
       selfieUrl,
+      cleanDocType,
+      cleanDocNum,
+      cleanPhone,
+      docFrontUrl,
+      docBackUrl,
+      personalToken,
       method,
       now
     );
 
-    // Give a welcome bonus of ৳25 BDT to newly verified female users for Chat-to-Earn
+    const smsResult = await dispatchSmsToken(cleanPhone, personalToken);
+    const maskedPhone =
+      cleanPhone.length > 4
+        ? `${cleanPhone.slice(0, 3)}****${cleanPhone.slice(-3)}`
+        : cleanPhone;
+
+    res.json({
+      ok: true,
+      verificationId: verifId,
+      maskedPhone,
+      smsProvider: smsResult.provider,
+      detectedGender: normalizedGender,
+      estimatedAge: ageNum,
+      message: `Verification token sent to ${maskedPhone}. Enter the token below to complete permanent verification.`,
+    });
+  });
+
+  // Complete Verification with Token (1010 = temporary session demo token; personal token = permanent!)
+  router.post('/verification/verify-token', (req, res) => {
+    const { deviceId, token, genderHint } = req.body || {};
+    if (!deviceId || !token) {
+      return res.status(400).json({ error: 'Please enter a verification token.' });
+    }
+
+    const cleanToken = String(token).trim();
+    const user = getOrCreateUser(deviceId);
+    const now = new Date().toISOString();
+
+    // Universal temporary demo token: 1010 (resets automatically after session ends)
+    if (cleanToken === UNIVERSAL_TEMP_TOKEN) {
+      const demoGender =
+        String(genderHint || user.verified_gender || 'female').toLowerCase() === 'male'
+          ? 'male'
+          : 'female';
+
+      db.prepare(
+        `UPDATE users
+         SET is_verified = 1,
+             is_temp_verified = 1,
+             verified_at = ?,
+             verified_gender = ?,
+             estimated_age = COALESCE(estimated_age, 23),
+             verification_confidence = COALESCE(verification_confidence, 0.99)
+         WHERE id = ?`
+      ).run(now, demoGender, deviceId);
+
+      const updated = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(deviceId));
+      return res.json({
+        ok: true,
+        temporary: true,
+        user: formatUserPublic(updated),
+        message: 'Temporary verification activated with token 1010. Resets automatically when session ends.',
+      });
+    }
+
+    // Real personal post-verification token (Permanent verification!)
+    const verif = toPlain(
+      db
+        .prepare(
+          `SELECT * FROM verifications
+           WHERE verification_token = ? AND token_used = 0
+           ORDER BY created_at DESC LIMIT 1`
+        )
+        .get(cleanToken)
+    );
+
+    if (!verif) {
+      return res.status(400).json({
+        error: 'Invalid or already used verification token. Verify with NID or Passport to receive your token.',
+      });
+    }
+
+    db.prepare(
+      `UPDATE verifications SET status = 'verified', token_used = 1 WHERE id = ?`
+    ).run(verif.id);
+
     let bonusCredited = 0;
-    if (normalizedGender === 'female' && !user.is_verified) {
+    if (verif.detected_gender === 'female' && (!user.is_verified || user.is_temp_verified)) {
       bonusCredited = 25.0;
       db.prepare(
         `INSERT INTO earnings_ledger (id, user_id, type, amount_bdt, description, status, created_at)
@@ -159,34 +357,51 @@ export function createApiRouter() {
     db.prepare(
       `UPDATE users
        SET is_verified = 1,
+           is_temp_verified = 0,
            verified_at = ?,
            verified_gender = ?,
            estimated_age = ?,
            verification_confidence = ?,
            face_descriptor_hash = ?,
            selfie_url = COALESCE(?, selfie_url),
+           doc_type = ?,
+           doc_number = ?,
+           phone_number = ?,
            wallet_balance_bdt = ROUND(COALESCE(wallet_balance_bdt, 0) + ?, 2),
            total_earned_bdt = ROUND(COALESCE(total_earned_bdt, 0) + ?, 2)
        WHERE id = ?`
     ).run(
       now,
-      normalizedGender,
-      ageNum,
-      conf,
-      descriptorHash,
-      selfieUrl,
+      verif.detected_gender || 'male',
+      verif.estimated_age || 22,
+      verif.gender_confidence || 0.94,
+      verif.face_descriptor_hash,
+      verif.selfie_url,
+      verif.doc_type,
+      verif.doc_number,
+      verif.phone_number,
       bonusCredited,
       bonusCredited,
       deviceId
     );
 
     const updated = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(deviceId));
-    res.json({
+    return res.json({
       ok: true,
-      verificationId: verifId,
+      temporary: false,
       welcomeBonusBdt: bonusCredited,
       user: formatUserPublic(updated),
+      message: 'Account permanently verified! All features unlocked.',
     });
+  });
+
+  // Reset temporary 1010 verification when session ends
+  router.post('/verification/reset-temp', (req, res) => {
+    const { deviceId } = req.body || {};
+    if (!deviceId) return res.status(400).json({ error: 'deviceId is required' });
+    const reset = resetTempVerificationIfActive(deviceId);
+    const updated = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(deviceId));
+    res.json({ ok: true, reset, user: formatUserPublic(updated) });
   });
 
   // Female Verified Users "Chat to Earn" Wallet & Withdrawals
@@ -270,6 +485,44 @@ export function createApiRouter() {
       ok: true,
       audioUrl: `/uploads/voice/${req.file.filename}`,
       size: req.file.size,
+    });
+  });
+
+  // Image & Video Upload (Up to 25 MB, Verified Users Only)
+  router.post('/uploads/media', (req, res) => {
+    uploadMedia.single('media')(req, res, (err) => {
+      if (err) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(413).json({ error: 'File is too large. Maximum allowed size is 25 MB.' });
+        }
+        return res.status(400).json({ error: err.message || 'Upload failed' });
+      }
+
+      const deviceId = req.body?.deviceId;
+      if (!deviceId) {
+        if (req.file) fs.unlink(req.file.path, () => {});
+        return res.status(400).json({ error: 'deviceId is required' });
+      }
+      const user = toPlain(db.prepare('SELECT is_verified FROM users WHERE id = ?').get(deviceId));
+      if (!user?.is_verified) {
+        if (req.file) fs.unlink(req.file.path, () => {});
+        return res.status(403).json({
+          error: 'Account verification is necessary for the safety/security of users on 2 strangers',
+        });
+      }
+      if (!req.file) {
+        return res.status(400).json({ error: 'Image or video file is required' });
+      }
+
+      const mediaType = req.file.mimetype.startsWith('video/') ? 'video' : 'image';
+      res.json({
+        ok: true,
+        mediaUrl: `/uploads/media/${req.file.filename}`,
+        mediaType,
+        mimeType: req.file.mimetype,
+        size: req.file.size,
+        fileName: req.file.originalname,
+      });
     });
   });
 

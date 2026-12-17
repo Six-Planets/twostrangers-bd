@@ -7,6 +7,7 @@ import {
   getOrCreateUser,
   formatUserPublic,
   isUserBanned,
+  resetTempVerificationIfActive,
 } from './db.js';
 import { filterMessage, applyStrike } from './filter.js';
 import { MatchmakingManager } from './matchmaking.js';
@@ -209,6 +210,14 @@ export function initSocketServer(io) {
     const peerId = sess.userA === endedByUserId ? sess.userB : sess.userA;
     emitToUser(endedByUserId, 'chat:ended', { sessionId, reason, bySelf: true });
     emitToUser(peerId, 'chat:ended', { sessionId, reason, bySelf: false });
+
+    // Universal 1010 temporary verification resets automatically when the session ends
+    for (const uid of [sess.userA, sess.userB]) {
+      if (resetTempVerificationIfActive(uid)) {
+        const refreshed = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(uid));
+        emitToUser(uid, 'verification:reset', { user: formatUserPublic(refreshed) });
+      }
+    }
   }
 
   function finalizeCall(callId, status = 'ended') {
@@ -515,6 +524,79 @@ export function initSocketServer(io) {
           'voice_message',
           EARN_RATES.voice_message,
           'Voice message reward'
+        );
+        if (earn) emitToUser(uid, 'earnings:credited', earn);
+      }
+    });
+
+    socket.on('chat:media', ({ sessionId, mediaUrl, mediaType, mimeType, size, fileName } = {}) => {
+      const userId = socketUsers.get(socket.id);
+      const sess = activeSessions.get(sessionId);
+      if (!userId || !sess || !mediaUrl) return;
+      if (sess.userA !== userId && sess.userB !== userId) return;
+
+      const sender = toPlain(db.prepare('SELECT is_verified FROM users WHERE id = ?').get(userId));
+      if (!sender?.is_verified) {
+        socket.emit('verification:required', { message: VERIFICATION_REQUIRED_MSG });
+        return;
+      }
+
+      const type = mediaType === 'video' ? 'video' : 'image';
+      const label = type === 'video' ? '[Video]' : '[Image]';
+      const msgId = uuidv4();
+      const now = new Date().toISOString();
+
+      db.prepare(
+        `INSERT INTO messages (
+          id, session_id, sender_id, type, raw_content, filtered_content,
+          media_url, media_mime, media_size_bytes, media_name, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        msgId,
+        sessionId,
+        userId,
+        type,
+        label,
+        label,
+        mediaUrl,
+        mimeType || null,
+        Number(size || 0),
+        fileName ? String(fileName).slice(0, 120) : null,
+        now
+      );
+
+      if (sess.userA === userId) {
+        sess.msgA += 1;
+        db.prepare(`UPDATE chat_sessions SET msg_count_a = ? WHERE id = ?`).run(sess.msgA, sessionId);
+      } else {
+        sess.msgB += 1;
+        db.prepare(`UPDATE chat_sessions SET msg_count_b = ? WHERE id = ?`).run(sess.msgB, sessionId);
+      }
+
+      const payload = {
+        id: msgId,
+        sessionId,
+        senderId: userId,
+        type,
+        content: label,
+        mediaUrl,
+        mediaMime: mimeType || null,
+        mediaSizeBytes: Number(size || 0),
+        mediaName: fileName || null,
+        reactions: {},
+        createdAt: now,
+      };
+
+      emitToUser(sess.userA, 'chat:message', payload);
+      emitToUser(sess.userB, 'chat:message', payload);
+
+      for (const uid of [sess.userA, sess.userB]) {
+        const earn = creditFemaleEarnings(
+          uid,
+          sessionId,
+          'voice_message',
+          2.0,
+          `${type === 'video' ? 'Video' : 'Image'} media chat reward`
         );
         if (earn) emitToUser(uid, 'earnings:credited', earn);
       }
@@ -849,6 +931,9 @@ export function initSocketServer(io) {
                   endSession(activeSessionId, userId, 'disconnected');
                 }
               }, 6000);
+            } else {
+              // Reset temporary 1010 verification if user closes tab/session
+              resetTempVerificationIfActive(userId);
             }
           }
         }

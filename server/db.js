@@ -182,6 +182,32 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_friendships_users ON friendships(user_a_id, user_b_id);
 `);
 
+// Safe additive migrations for existing SQLite databases
+function ensureColumn(table, col, def) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === col)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  }
+}
+
+ensureColumn('users', 'is_temp_verified', 'INTEGER DEFAULT 0');
+ensureColumn('users', 'phone_number', 'TEXT');
+ensureColumn('users', 'doc_type', 'TEXT');
+ensureColumn('users', 'doc_number', 'TEXT');
+
+ensureColumn('verifications', 'doc_type', 'TEXT');
+ensureColumn('verifications', 'doc_number', 'TEXT');
+ensureColumn('verifications', 'phone_number', 'TEXT');
+ensureColumn('verifications', 'doc_front_url', 'TEXT');
+ensureColumn('verifications', 'doc_back_url', 'TEXT');
+ensureColumn('verifications', 'verification_token', 'TEXT');
+ensureColumn('verifications', 'token_used', 'INTEGER DEFAULT 0');
+
+ensureColumn('messages', 'media_url', 'TEXT');
+ensureColumn('messages', 'media_mime', 'TEXT');
+ensureColumn('messages', 'media_size_bytes', 'INTEGER');
+ensureColumn('messages', 'media_name', 'TEXT');
+
 export function toPlain(row) {
   if (!row) return null;
   return { ...row };
@@ -218,10 +244,12 @@ export function formatUserPublic(user) {
     displayName: user.display_name || null,
     country: user.country || 'BD',
     isVerified: Boolean(user.is_verified),
+    isTempVerified: Boolean(user.is_temp_verified),
     verifiedAt: user.verified_at || null,
     verifiedGender: user.verified_gender || null,
     estimatedAge: user.estimated_age || null,
     verificationConfidence: user.verification_confidence || null,
+    docType: user.doc_type || null,
     trueloveBio: user.truelove_bio || '',
     trueloveInterests: Array.isArray(interests) ? interests : [],
     trueloveIntent: user.truelove_intent || 'Serious Relationship',
@@ -268,6 +296,20 @@ export function isUserBanned(userId) {
     ).run(new Date().toISOString(), userId);
   }
   return { banned: false, ...mod };
+}
+
+export function resetTempVerificationIfActive(userId) {
+  if (!userId) return false;
+  const user = toPlain(db.prepare('SELECT is_temp_verified FROM users WHERE id = ?').get(userId));
+  if (user && user.is_temp_verified) {
+    db.prepare(
+      `UPDATE users
+       SET is_verified = 0, is_temp_verified = 0, verified_at = NULL
+       WHERE id = ? AND is_temp_verified = 1`
+    ).run(userId);
+    return true;
+  }
+  return false;
 }
 
 // Clean up any legacy demo records

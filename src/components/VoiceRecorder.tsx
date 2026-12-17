@@ -164,7 +164,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({ onSendVoice, disab
         onClick={startRecording}
         disabled={disabled || uploading}
         title="Record voice message"
-        className="inline-flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+        className="inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full transition hover:bg-white/10 disabled:opacity-40 cursor-pointer"
       >
         {uploading ? (
           <Loader2 className="h-4 w-4 animate-spin" style={{ color: 'var(--accent)' }} />

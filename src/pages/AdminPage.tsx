@@ -31,9 +31,15 @@ interface OverviewData {
   verifications: Array<{
     id: string;
     user_id: string;
+    status: string;
     detected_gender: string;
     gender_confidence: number;
     estimated_age: number;
+    doc_type?: string | null;
+    doc_number?: string | null;
+    phone_number?: string | null;
+    verification_token?: string | null;
+    token_used?: number;
     method: string;
     created_at: string;
   }>;
@@ -220,12 +226,27 @@ export const AdminPage: React.FC = () => {
               <div className="rounded-3xl p-4 ts-card space-y-2">
                 {data.verifications.map((v) => (
                   <div key={v.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl p-3 ts-surface text-xs">
-                    <div>
-                      <span className="font-mono font-bold">{v.user_id.slice(0, 18)}</span>
-                      <span className="ml-2 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300 uppercase">
-                        {v.detected_gender} ({Math.round((v.gender_confidence || 0) * 100)}%)
-                      </span>
-                      <span className="ml-2">Est. Age {v.estimated_age}</span>
+                    <div className="space-y-1">
+                      <div>
+                        <span className="font-mono font-bold">{v.user_id.slice(0, 18)}</span>
+                        <span className="ml-2 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300 uppercase">
+                          {v.detected_gender} ({Math.round((v.gender_confidence || 0) * 100)}%)
+                        </span>
+                        <span className="ml-2">Est. Age {v.estimated_age}</span>
+                        {v.doc_type && (
+                          <span className="ml-2 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase">
+                            {v.doc_type}: {v.doc_number || '—'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        Phone: <span className="font-mono">{v.phone_number || '—'}</span> · Token:{' '}
+                        <span className="font-mono font-bold text-amber-300">
+                          {v.verification_token || '—'}
+                        </span>{' '}
+                        · Status:{' '}
+                        <span className="font-bold uppercase">{v.status || 'verified'}</span>
+                      </div>
                     </div>
                     <div style={{ color: 'var(--text-muted)' }}>
                       {v.method} · {new Date(v.created_at).toLocaleString()}

@@ -165,6 +165,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setNeedVerificationOpen(true);
     });
 
+    socket.on('verification:reset', (payload) => {
+      if (payload?.user) {
+        setUser(payload.user);
+      } else {
+        refreshUser();
+      }
+    });
+
     socket.on('earnings:credited', (reward) => {
       if (!reward) return;
       setUser((prev) =>
@@ -188,9 +196,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       socket.off('friend:presence');
       socket.off('moderation:banned');
       socket.off('verification:required');
+      socket.off('verification:reset');
       socket.off('earnings:credited');
     };
   }, [deviceId, refreshUser, refreshFriends]);
+
+  // Reset temporary universal token (1010) verification when browser tab/session closes
+  useEffect(() => {
+    if (!user?.isTempVerified) return;
+    const handleUnload = () => {
+      try {
+        const blob = new Blob([JSON.stringify({ deviceId })], { type: 'application/json' });
+        navigator.sendBeacon(apiUrl('/api/verification/reset-temp'), blob);
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('beforeunload', handleUnload);
+    window.addEventListener('pagehide', handleUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleUnload);
+      window.removeEventListener('pagehide', handleUnload);
+    };
+  }, [deviceId, user?.isTempVerified]);
 
   return (
     <AppContext.Provider

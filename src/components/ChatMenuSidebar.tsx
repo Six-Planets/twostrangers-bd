@@ -75,7 +75,9 @@ export const ChatMenuSidebar: React.FC<ChatMenuSidebarProps> = ({
               <div className="text-sm font-extrabold tracking-tight">Two Strangers</div>
               <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 {isVerified
-                  ? `Verified ${user?.verifiedGender === 'female' ? 'Female' : 'Male'}`
+                  ? user?.isTempVerified
+                    ? 'Verified · Temp Session'
+                    : `Verified ${user?.verifiedGender === 'female' ? 'Female' : 'Male'}`
                   : 'Unverified Guest'}
               </div>
             </div>

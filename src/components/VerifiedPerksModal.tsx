@@ -62,12 +62,18 @@ export const VerifiedPerksModal: React.FC = () => {
             </div>
             <div>
               <h2 className="text-lg font-extrabold tracking-tight">
-                {isVerified ? 'Verified Status Active' : 'Get Face Verified'}
+                {isVerified
+                  ? user?.isTempVerified
+                    ? 'Temporary Verification Active'
+                    : 'Verified Status Active'
+                  : 'Get Account Verified'}
               </h2>
               <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                 {isVerified
-                  ? `Verified ${user?.verifiedGender === 'female' ? 'Female' : 'Male'} · Est. Age ${user?.estimatedAge || '18+'}`
-                  : 'Live biometric face scan & gender verification'}
+                  ? user?.isTempVerified
+                    ? 'Demo session active · Resets after session ends'
+                    : `Verified ${user?.verifiedGender === 'female' ? 'Female' : 'Male'} · Permanent Badge`
+                  : 'NID / Passport eKYC & Face Verification'}
               </p>
             </div>
           </div>
@@ -168,7 +174,7 @@ export const VerifiedPerksModal: React.FC = () => {
             className="flex-1 inline-flex items-center justify-center gap-2 rounded-2xl py-3 text-sm font-extrabold ts-btn-primary cursor-pointer"
           >
             <Camera className="h-4 w-4" />
-            {isVerified ? 'Re-Verify Face Scan' : 'Start Face Verification'}
+            {isVerified && !user?.isTempVerified ? 'Manage Verification' : 'Verify with NID / Passport'}
           </button>
           <button
             type="button"

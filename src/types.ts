@@ -8,6 +8,8 @@ export interface UserProfile {
   displayName: string | null;
   country: string;
   isVerified: boolean;
+  isTempVerified?: boolean;
+  docType?: string | null;
   verifiedAt: string | null;
   verifiedGender: 'female' | 'male' | null;
   estimatedAge: number | null;
@@ -56,13 +58,17 @@ export interface ChatMessage {
   clientTempId?: string;
   sessionId: string;
   senderId: string;
-  type: 'text' | 'voice' | 'system' | 'call_event';
+  type: 'text' | 'voice' | 'image' | 'video' | 'system' | 'call_event';
   content: string;
   hadPiiRedacted?: boolean;
   safetyNote?: string | null;
   audioUrl?: string | null;
   audioDurationSec?: number;
   waveform?: number[];
+  mediaUrl?: string | null;
+  mediaMime?: string | null;
+  mediaSizeBytes?: number;
+  mediaName?: string | null;
   reactions?: Record<string, string>;
   seenAt?: string | null;
   createdAt: string;

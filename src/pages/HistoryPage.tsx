@@ -4,7 +4,7 @@ import { ArrowLeft, Heart, MessageSquare, PhoneCall, Mic, Search } from 'lucide-
 import { useApp } from '../context/AppContext';
 import { TopBar } from '../components/TopBar';
 import { VoiceMessageBubble } from '../components/VoiceMessageBubble';
-import { apiUrl } from '../lib/api';
+import { apiUrl, mediaUrl } from '../lib/api';
 import { usePageSeo } from '../lib/seo';
 import type { ChatMessage } from '../types';
 
@@ -79,6 +79,10 @@ export const HistoryPage: React.FC = () => {
             audioUrl: m.audio_url ? String(m.audio_url) : null,
             audioDurationSec: Number(m.audio_duration_sec || 0),
             waveform: Array.isArray(m.waveform) ? (m.waveform as number[]) : [],
+            mediaUrl: m.media_url ? String(m.media_url) : null,
+            mediaMime: m.media_mime ? String(m.media_mime) : null,
+            mediaSizeBytes: Number(m.media_size_bytes || 0),
+            mediaName: m.media_name ? String(m.media_name) : null,
             reactions: (m.reactions as Record<string, string>) || {},
             createdAt: String(m.created_at),
           }))
@@ -251,6 +255,20 @@ export const HistoryPage: React.FC = () => {
                                 durationSec={m.audioDurationSec}
                                 waveform={m.waveform}
                                 isSelf={isSelf}
+                              />
+                            ) : m.type === 'image' && m.mediaUrl ? (
+                              <img
+                                src={mediaUrl(m.mediaUrl)}
+                                alt={m.mediaName || 'Shared image'}
+                                className="max-h-56 max-w-full rounded-xl object-cover"
+                              />
+                            ) : m.type === 'video' && m.mediaUrl ? (
+                              <video
+                                src={mediaUrl(m.mediaUrl)}
+                                controls
+                                playsInline
+                                preload="metadata"
+                                className="max-h-56 max-w-full rounded-xl bg-black"
                               />
                             ) : (
                               <div>{m.content}</div>

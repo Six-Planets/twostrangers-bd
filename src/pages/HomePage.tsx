@@ -7,6 +7,8 @@ import {
   ChevronLeft,
   Flag,
   Globe,
+  ImagePlus,
+  Loader2,
   Lock,
   LogOut,
   Menu,
@@ -18,10 +20,11 @@ import {
   Video,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { getSocket } from '../lib/socket';
-import { apiUrl } from '../lib/api';
+import { apiUrl, mediaUrl } from '../lib/api';
 import {
   countryFlag,
   countryName,
@@ -64,10 +67,11 @@ interface MessageRowProps {
   reactTargetId: string | null;
   onToggleReact: (msgId: string) => void;
   onPickEmoji: (msg: ChatMessage, emoji: string) => void;
+  onOpenImage: (url: string) => void;
 }
 
 const MessageRow = memo<MessageRowProps>(
-  ({ msg, isSelf, isLastSeen, reactTargetId, onToggleReact, onPickEmoji }) => {
+  ({ msg, isSelf, isLastSeen, reactTargetId, onToggleReact, onPickEmoji, onOpenImage }) => {
     if (msg.type === 'call_event' || msg.type === 'system') {
       return (
         <div className="py-1 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -77,14 +81,19 @@ const MessageRow = memo<MessageRowProps>(
     }
 
     const reactionValues = Object.values(msg.reactions || {});
+    const isMediaBubble = (msg.type === 'image' || msg.type === 'video') && Boolean(msg.mediaUrl);
 
     return (
       <div className="space-y-1">
         <div className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}>
           <div className="group relative max-w-[80%]">
             <div
-              onClick={() => onToggleReact(msg.id)}
-              className="cursor-pointer rounded-[20px] px-3.5 py-2 text-[14px] leading-snug shadow-xs"
+              onClick={() => {
+                if (!isMediaBubble) onToggleReact(msg.id);
+              }}
+              className={`rounded-[20px] text-[14px] leading-snug shadow-xs ${
+                isMediaBubble ? 'p-1.5 overflow-hidden' : 'cursor-pointer px-3.5 py-2'
+              }`}
               style={{
                 backgroundColor: isSelf ? 'var(--bubble-self-bg)' : 'var(--bubble-peer-bg)',
                 color: isSelf ? 'var(--bubble-self-text)' : 'var(--bubble-peer-text)',
@@ -97,6 +106,22 @@ const MessageRow = memo<MessageRowProps>(
                   durationSec={msg.audioDurationSec}
                   waveform={msg.waveform}
                   isSelf={isSelf}
+                />
+              ) : msg.type === 'image' && msg.mediaUrl ? (
+                <img
+                  src={mediaUrl(msg.mediaUrl)}
+                  alt={msg.mediaName || 'Shared image'}
+                  loading="lazy"
+                  onClick={() => onOpenImage(mediaUrl(msg.mediaUrl))}
+                  className="max-h-64 max-w-[230px] sm:max-w-[280px] rounded-[15px] object-cover cursor-pointer block"
+                />
+              ) : msg.type === 'video' && msg.mediaUrl ? (
+                <video
+                  src={mediaUrl(msg.mediaUrl)}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="max-h-64 max-w-[230px] sm:max-w-[280px] rounded-[15px] bg-black block"
                 />
               ) : (
                 <span className="whitespace-pre-wrap break-words">{msg.content}</span>
@@ -201,8 +226,11 @@ export const HomePage: React.FC = () => {
   const [incomingInvite, setIncomingInvite] = useState<{ inviteId: string; friendCode: string } | null>(null);
   const [reactTargetId, setReactTargetId] = useState<string | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
+  const [mediaUploading, setMediaUploading] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   sessionIdRef.current = sessionId;
@@ -543,6 +571,55 @@ export const HomePage: React.FC = () => {
       durationSec: payload.durationSec,
       waveform: payload.waveform,
     });
+  };
+
+  const handleMediaFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !sessionId || chatEndedReason) return;
+
+    if (!isVerified) {
+      setNeedVerificationOpen(true);
+      return;
+    }
+    if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
+      setClientWarning('Only image and video files are supported.');
+      setTimeout(() => setClientWarning(null), 3500);
+      return;
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      setClientWarning('File exceeds the 25 MB limit. Please choose a smaller image or video.');
+      setTimeout(() => setClientWarning(null), 4000);
+      return;
+    }
+
+    setMediaUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('deviceId', deviceId);
+      fd.append('media', file, file.name);
+      const res = await fetch(apiUrl('/api/uploads/media'), { method: 'POST', body: fd });
+      const data = await res.json();
+      if (res.status === 403) {
+        setNeedVerificationOpen(true);
+        return;
+      }
+      if (!res.ok) throw new Error(data.error || 'Media upload failed');
+
+      getSocket().emit('chat:media', {
+        sessionId,
+        mediaUrl: data.mediaUrl,
+        mediaType: data.mediaType,
+        mimeType: data.mimeType,
+        sizeBytes: data.size,
+        fileName: data.fileName,
+      });
+    } catch (err) {
+      setClientWarning(err instanceof Error ? err.message : 'Failed to upload media');
+      setTimeout(() => setClientWarning(null), 3500);
+    } finally {
+      setMediaUploading(false);
+    }
   };
 
   const handleCallTrigger = (callType: 'voice' | 'video') => {
@@ -1141,6 +1218,7 @@ export const HomePage: React.FC = () => {
                 reactTargetId={reactTargetId}
                 onToggleReact={onToggleReact}
                 onPickEmoji={onPickEmoji}
+                onOpenImage={setLightboxUrl}
               />
             ))}
 
@@ -1252,12 +1330,12 @@ export const HomePage: React.FC = () => {
               e.preventDefault();
               handleSendText();
             }}
-            className="mx-2.5 sm:mx-4 mb-2.5 sm:mb-3 flex items-center gap-1.5 sm:gap-2 rounded-[28px] p-1.5 ts-card shrink-0"
+            className="mx-2 sm:mx-4 mb-2.5 sm:mb-3 flex items-center gap-1 sm:gap-2 rounded-[28px] p-1.5 ts-card shrink-0"
           >
             <button
               type="button"
               onClick={handleNextClick}
-              className={`h-11 shrink-0 rounded-full px-4 sm:px-5 text-sm font-extrabold cursor-pointer ${
+              className={`h-10 sm:h-11 shrink-0 rounded-full px-3.5 sm:px-5 text-sm font-extrabold cursor-pointer ${
                 nextConfirm ? 'bg-red-500 text-white' : 'ts-next-btn'
               }`}
               title="Press twice or Esc twice to match someone new"
@@ -1270,14 +1348,58 @@ export const HomePage: React.FC = () => {
               onChange={(e) => handleTypingChange(e.target.value)}
               disabled={Boolean(chatEndedReason)}
               placeholder="Type a message"
-              className="min-w-0 w-full flex-1 h-11 rounded-full px-3.5 text-[16px] sm:text-sm outline-none"
+              className="min-w-0 w-full flex-1 h-10 sm:h-11 rounded-full px-3 sm:px-3.5 text-[16px] sm:text-sm outline-none"
               style={{
                 backgroundColor: 'var(--bg-surface-2)',
                 color: 'var(--text-primary)',
               }}
             />
 
-            <div className="h-6 w-px shrink-0 bg-white/15" />
+            <input
+              ref={mediaInputRef}
+              type="file"
+              accept="image/*,video/*"
+              onChange={handleMediaFileChange}
+              className="hidden"
+            />
+
+            {/* Image & Video Sharing Button (up to 25 MB, Locked when unverified) */}
+            <button
+              type="button"
+              disabled={Boolean(chatEndedReason) || mediaUploading}
+              onClick={() => {
+                if (!isVerified) {
+                  setNeedVerificationOpen(true);
+                  return;
+                }
+                mediaInputRef.current?.click();
+              }}
+              title={
+                isVerified
+                  ? 'Share image or video (up to 25 MB)'
+                  : 'Image & video sharing (Verification required)'
+              }
+              aria-label={
+                isVerified
+                  ? 'Share image or video (up to 25 MB)'
+                  : 'Image & video sharing (Verification required)'
+              }
+              className="relative inline-flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full transition hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+            >
+              {mediaUploading ? (
+                <Loader2 className="h-4 w-4 animate-spin" style={{ color: 'var(--accent)' }} />
+              ) : (
+                <ImagePlus
+                  className="h-4 w-4"
+                  style={{ color: isVerified ? 'var(--text-secondary)' : 'var(--text-muted)' }}
+                />
+              )}
+              {!isVerified && (
+                <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-neutral-900 border border-white/20">
+                  <Lock className="h-2 w-2 text-amber-300" />
+                </span>
+              )}
+            </button>
 
             {/* Voice Message Button (Locked when unverified) */}
             {isVerified ? (
@@ -1292,7 +1414,7 @@ export const HomePage: React.FC = () => {
                 onClick={() => setNeedVerificationOpen(true)}
                 title="Voice message (Verification required)"
                 aria-label="Voice message (Verification required)"
-                className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                className="relative inline-flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full transition hover:bg-white/10 disabled:opacity-40 cursor-pointer"
               >
                 <Mic className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
                 <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-neutral-900 border border-white/20">
@@ -1305,7 +1427,7 @@ export const HomePage: React.FC = () => {
               type="submit"
               disabled={!inputText.trim() || Boolean(chatEndedReason)}
               aria-label="Send message"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full ts-btn-primary cursor-pointer"
+              className="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-full ts-btn-primary cursor-pointer"
             >
               <Send className="h-4 w-4" />
             </button>
@@ -1331,6 +1453,28 @@ export const HomePage: React.FC = () => {
         onClose={() => setReportOpen(false)}
         onSubmit={handleReportSubmit}
       />
+
+      {lightboxUrl && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/90 p-4"
+          onClick={() => setLightboxUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxUrl(null)}
+            aria-label="Close preview"
+            className="absolute right-4 top-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25 cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={lightboxUrl}
+            alt="Full preview"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88dvh] max-w-[94vw] rounded-2xl object-contain shadow-2xl"
+          />
+        </div>
+      )}
 
       <Suspense fallback={null}>
         {activeCall && (
