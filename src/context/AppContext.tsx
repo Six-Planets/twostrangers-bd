@@ -26,6 +26,8 @@ interface AppContextValue {
   refreshFriends: () => Promise<void>;
   renameFriend: (friendCode: string, name: string) => void;
   removeFriend: (friendCode: string) => Promise<void>;
+  needVerificationOpen: boolean;
+  setNeedVerificationOpen: (open: boolean) => void;
   verifiedModalOpen: boolean;
   setVerifiedModalOpen: (open: boolean) => void;
   faceModalOpen: boolean;
@@ -48,6 +50,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [ban, setBan] = useState<BanStatus | null>(null);
   const [onlineCount, setOnlineCount] = useState<number>(25541);
   const [friends, setFriends] = useState<FriendItem[]>([]);
+  const [needVerificationOpen, setNeedVerificationOpen] = useState(false);
   const [verifiedModalOpen, setVerifiedModalOpen] = useState(false);
   const [faceModalOpen, setFaceModalOpen] = useState(false);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
@@ -158,6 +161,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setBan(b);
     });
 
+    socket.on('verification:required', () => {
+      setNeedVerificationOpen(true);
+    });
+
     socket.on('earnings:credited', (reward) => {
       if (!reward) return;
       setUser((prev) =>
@@ -180,6 +187,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       socket.off('stats:online');
       socket.off('friend:presence');
       socket.off('moderation:banned');
+      socket.off('verification:required');
       socket.off('earnings:credited');
     };
   }, [deviceId, refreshUser, refreshFriends]);
@@ -200,6 +208,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshFriends,
         renameFriend,
         removeFriend,
+        needVerificationOpen,
+        setNeedVerificationOpen,
         verifiedModalOpen,
         setVerifiedModalOpen,
         faceModalOpen,
@@ -215,7 +225,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     >
       {children}
       {earnToast && (
-        <div className="fixed bottom-5 right-5 z-[100] flex items-center gap-2.5 rounded-2xl border border-emerald-400/40 bg-emerald-950/95 px-4 py-3 text-sm font-semibold text-emerald-100 shadow-2xl backdrop-blur">
+        <div className="fixed bottom-5 right-5 z-[100] flex items-center gap-2.5 rounded-2xl border border-emerald-400/40 bg-emerald-950 px-4 py-3 text-sm font-semibold text-emerald-100 shadow-2xl">
           <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500 text-xs font-bold text-emerald-950">
             ৳
           </span>

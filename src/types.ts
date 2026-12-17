@@ -93,6 +93,5 @@ export interface ActiveCallState {
   callType: 'voice' | 'video';
   direction: 'outgoing' | 'incoming';
   status: 'ringing' | 'active';
-  isDemo?: boolean;
   startedAtMs?: number;
 }

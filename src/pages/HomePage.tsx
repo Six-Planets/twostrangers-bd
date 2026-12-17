@@ -1,22 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
+  Ban,
   Check,
   ChevronLeft,
+  Flag,
   Globe,
-  Heart,
   Lock,
+  LogOut,
+  Menu,
+  Mic,
   MoreVertical,
   Phone,
   Send,
   ShieldCheck,
-  Sparkles,
-  UserCheck,
   Video,
-  Flag,
-  Ban,
-  LogOut,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -35,10 +34,10 @@ import { Logo } from '../components/Logo';
 import { TopBar } from '../components/TopBar';
 import { VoiceRecorder } from '../components/VoiceRecorder';
 import { VoiceMessageBubble } from '../components/VoiceMessageBubble';
-import { CallOverlay } from '../components/CallOverlay';
 import { ReportModal } from '../components/ReportModal';
 import { BanScreen } from '../components/BanScreen';
 import { StrikeWarningCard } from '../components/StrikeWarningCard';
+import { ChatMenuSidebar } from '../components/ChatMenuSidebar';
 import type {
   ActiveCallState,
   ChatMessage,
@@ -49,24 +48,127 @@ import type {
   RegionFilter,
 } from '../types';
 
+const CallOverlay = lazy(() =>
+  import('../components/CallOverlay').then((m) => ({ default: m.CallOverlay }))
+);
+
 type ScreenStage = 'landing' | 'rules' | 'searching' | 'chat';
 
 const QUICK_EMOJIS = ['❤️', '😂', '😮', '😢', '👍'];
 
+interface MessageRowProps {
+  msg: ChatMessage;
+  isSelf: boolean;
+  isLastSeen: boolean;
+  reactTargetId: string | null;
+  onToggleReact: (msgId: string) => void;
+  onPickEmoji: (msg: ChatMessage, emoji: string) => void;
+}
+
+const MessageRow = memo<MessageRowProps>(
+  ({ msg, isSelf, isLastSeen, reactTargetId, onToggleReact, onPickEmoji }) => {
+    if (msg.type === 'call_event' || msg.type === 'system') {
+      return (
+        <div className="py-1 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          {msg.content}
+        </div>
+      );
+    }
+
+    const reactionValues = Object.values(msg.reactions || {});
+
+    return (
+      <div className="space-y-1">
+        <div className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}>
+          <div className="group relative max-w-[78%]">
+            <div
+              onClick={() => onToggleReact(msg.id)}
+              className="cursor-pointer rounded-[20px] px-3.5 py-2 text-sm leading-relaxed shadow-xs"
+              style={{
+                backgroundColor: isSelf ? 'var(--bubble-self-bg)' : 'var(--bubble-peer-bg)',
+                color: isSelf ? 'var(--bubble-self-text)' : 'var(--bubble-peer-text)',
+                border: isSelf ? 'none' : '1px solid var(--border-subtle)',
+              }}
+            >
+              {msg.type === 'voice' && msg.audioUrl ? (
+                <VoiceMessageBubble
+                  audioUrl={msg.audioUrl}
+                  durationSec={msg.audioDurationSec}
+                  waveform={msg.waveform}
+                  isSelf={isSelf}
+                />
+              ) : (
+                <span className="whitespace-pre-wrap break-words">{msg.content}</span>
+              )}
+            </div>
+
+            {reactionValues.length > 0 && (
+              <div className={`mt-0.5 flex gap-1 ${isSelf ? 'justify-end' : 'justify-start'}`}>
+                <span className="rounded-full px-1.5 py-0.5 text-xs ts-surface">
+                  {reactionValues.join(' ')}
+                </span>
+              </div>
+            )}
+
+            {reactTargetId === msg.id && (
+              <div
+                className={`mt-1 flex items-center gap-1 rounded-full px-2 py-1 ts-card ${
+                  isSelf ? 'justify-end' : 'justify-start'
+                }`}
+              >
+                {QUICK_EMOJIS.map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => onPickEmoji(msg, em)}
+                    className="cursor-pointer text-sm transition hover:scale-125"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {isSelf && isLastSeen && (
+          <div className="pr-1 text-right text-[10px] font-bold" style={{ color: 'var(--accent)' }}>
+            Seen
+          </div>
+        )}
+
+        {msg.hadPiiRedacted && isSelf && (
+          <div className="px-4 py-1 text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            Some parts were hidden. Phone numbers, links and abusive words are not allowed.
+          </div>
+        )}
+
+        {msg.safetyNote && !isSelf && (
+          <div className="mx-auto max-w-sm px-3 py-1 text-center text-[11px] font-medium text-red-400">
+            {msg.safetyNote}
+          </div>
+        )}
+      </div>
+    );
+  }
+);
+
 export const HomePage: React.FC = () => {
   usePageSeo({
-    title: 'Two Strangers BD (2 Strangers) — Chat with a Random Stranger in Bangladesh',
+    title: 'Two Strangers: chat with a random stranger',
     description:
-      'Two Strangers BD (2 Strangers): Talk to one random stranger in Bangladesh or worldwide. Free text chat, voice messages, HD voice & video calls, Face Verified TrueLove dating mode, and Chat to Earn.',
+      'Two Strangers BD (2 Strangers): Talk to one random stranger in Bangladesh or worldwide. Instant text chat, voice & video calls, Face Verified TrueLove mode, and Chat to Earn.',
     path: '/',
   });
+
   const {
     deviceId,
     user,
     ban,
     onlineCount,
-    setVerifiedModalOpen,
-    setTrueLoveModalOpen,
+    theme,
+    toggleTheme,
+    setNeedVerificationOpen,
     refreshFriends,
   } = useApp();
 
@@ -75,12 +177,10 @@ export const HomePage: React.FC = () => {
   const [mode, setMode] = useState<ChatMode>('random');
   const [genderFilter, setGenderFilter] = useState<GenderFilter>('opposite');
   const [agreed18, setAgreed18] = useState(false);
-  const [humanChecked, setHumanChecked] = useState(true); // instant toggleable human check
 
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [peer, setPeer] = useState<PeerInfo | null>(null);
   const [compatibility, setCompatibility] = useState<CompatibilityInfo | null>(null);
-  const [isDemoSession, setIsDemoSession] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [clientWarning, setClientWarning] = useState<string | null>(null);
@@ -90,6 +190,7 @@ export const HomePage: React.FC = () => {
 
   const [nextConfirm, setNextConfirm] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [soundOn, setSoundOn] = useState(() => getSoundEnabled());
   const [reportOpen, setReportOpen] = useState(false);
   const [friendOfferVisible, setFriendOfferVisible] = useState(false);
@@ -97,7 +198,6 @@ export const HomePage: React.FC = () => {
   const [friendAddedToast, setFriendAddedToast] = useState<string | null>(null);
   const [incomingInvite, setIncomingInvite] = useState<{ inviteId: string; friendCode: string } | null>(null);
   const [reactTargetId, setReactTargetId] = useState<string | null>(null);
-
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -105,9 +205,11 @@ export const HomePage: React.FC = () => {
   const sessionIdRef = useRef<string | null>(null);
   sessionIdRef.current = sessionId;
 
+  const isVerified = Boolean(user?.isVerified);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, peerTyping, friendOfferVisible, chatEndedReason]);
+  }, [messages.length, peerTyping, friendOfferVisible, chatEndedReason]);
 
   useEffect(() => {
     const socket = getSocket();
@@ -125,7 +227,6 @@ export const HomePage: React.FC = () => {
       sessionId: string;
       mode: ChatMode;
       region: RegionFilter;
-      isDemo?: boolean;
       peer: PeerInfo;
       compatibility?: CompatibilityInfo | null;
     }) => {
@@ -133,7 +234,6 @@ export const HomePage: React.FC = () => {
       setMode(payload.mode);
       setPeer(payload.peer);
       setCompatibility(payload.compatibility || null);
-      setIsDemoSession(Boolean(payload.isDemo));
       setMessages([]);
       setChatEndedReason(null);
       setFriendOfferVisible(false);
@@ -149,6 +249,14 @@ export const HomePage: React.FC = () => {
     const onMessage = (msg: ChatMessage) => {
       if (msg.sessionId !== sessionIdRef.current) return;
       setMessages((prev) => {
+        if (msg.clientTempId) {
+          const idx = prev.findIndex((m) => m.id === msg.clientTempId || m.clientTempId === msg.clientTempId);
+          if (idx !== -1) {
+            const copy = [...prev];
+            copy[idx] = msg;
+            return copy;
+          }
+        }
         if (prev.some((m) => m.id === msg.id)) return prev;
         return [...prev, msg];
       });
@@ -159,9 +267,13 @@ export const HomePage: React.FC = () => {
     };
 
     const onBlocked = (payload: {
+      clientTempId?: string;
       reason: string;
       strike?: { strikeCount: number; banReason?: string };
     }) => {
+      if (payload.clientTempId) {
+        setMessages((prev) => prev.filter((m) => m.id !== payload.clientTempId));
+      }
       setClientWarning(payload.reason);
       if (payload.strike) {
         setStrikeAlert({ count: payload.strike.strikeCount, reason: payload.reason });
@@ -226,14 +338,13 @@ export const HomePage: React.FC = () => {
       setIncomingInvite(inv);
     };
 
-    const onCallOutgoing = (c: { callId: string; sessionId: string; callType: 'voice' | 'video'; isDemo?: boolean }) => {
+    const onCallOutgoing = (c: { callId: string; sessionId: string; callType: 'voice' | 'video' }) => {
       setActiveCall({
         callId: c.callId,
         sessionId: c.sessionId,
         callType: c.callType,
         direction: 'outgoing',
         status: 'ringing',
-        isDemo: c.isDemo,
       });
     };
 
@@ -248,17 +359,16 @@ export const HomePage: React.FC = () => {
       });
     };
 
-    const onCallAccepted = (c: { callId: string; sessionId: string; callType: 'voice' | 'video'; isDemo?: boolean }) => {
+    const onCallAccepted = (c: { callId: string; sessionId: string; callType: 'voice' | 'video' }) => {
       setActiveCall((prev) =>
         prev && prev.callId === c.callId
-          ? { ...prev, status: 'active', isDemo: c.isDemo, startedAtMs: Date.now() }
+          ? { ...prev, status: 'active', startedAtMs: Date.now() }
           : {
               callId: c.callId,
               sessionId: c.sessionId,
               callType: c.callType,
               direction: 'outgoing',
               status: 'active',
-              isDemo: c.isDemo,
               startedAtMs: Date.now(),
             }
       );
@@ -311,35 +421,52 @@ export const HomePage: React.FC = () => {
     };
   }, [deviceId, refreshFriends]);
 
-  // Esc key double-press shortcut for Next
+  const joinQueue = useCallback(
+    (chosenMode: ChatMode = mode, chosenFilter: GenderFilter = genderFilter) => {
+      if (chosenMode === 'truelove' && !isVerified) {
+        setNeedVerificationOpen(true);
+        return;
+      }
+      setStage('searching');
+      getSocket().emit('queue:join', {
+        mode: chosenMode,
+        region,
+        genderFilter: chosenMode === 'truelove' ? chosenFilter : 'all',
+      });
+    },
+    [mode, genderFilter, isVerified, region, setNeedVerificationOpen]
+  );
+
+  const handleNextClick = useCallback(() => {
+    if (chatEndedReason) {
+      joinQueue(mode, genderFilter);
+      return;
+    }
+    if (!nextConfirm) {
+      setNextConfirm(true);
+      setTimeout(() => setNextConfirm(false), 3000);
+      return;
+    }
+    setNextConfirm(false);
+    if (sessionIdRef.current) {
+      getSocket().emit('chat:next', { sessionId: sessionIdRef.current });
+    }
+    joinQueue(mode, genderFilter);
+  }, [chatEndedReason, nextConfirm, joinQueue, mode, genderFilter]);
+
+  const nextClickRef = useRef(handleNextClick);
+  nextClickRef.current = handleNextClick;
+
   useEffect(() => {
     if (stage !== 'chat') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        handleNextClick();
+        nextClickRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
-
-  const joinQueue = (chosenMode: ChatMode = mode) => {
-    if (!agreed18 || !humanChecked) return;
-    if (chosenMode === 'truelove' && !user?.isVerified) {
-      setVerifiedModalOpen(true);
-      return;
-    }
-    setStage('searching');
-    getSocket().emit('queue:join', {
-      mode: chosenMode,
-      region,
-      genderFilter: chosenMode === 'truelove' ? genderFilter : 'all',
-    });
-  };
-
-  const startDemoChat = () => {
-    getSocket().emit('queue:demo', { mode, region });
-  };
+  }, [stage]);
 
   const handleSendText = (textOverride?: string) => {
     const content = (textOverride ?? inputText).trim();
@@ -352,23 +479,51 @@ export const HomePage: React.FC = () => {
       return;
     }
 
+    const tempId = 'tmp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+    const optimisticMsg: ChatMessage = {
+      id: tempId,
+      clientTempId: tempId,
+      sessionId,
+      senderId: deviceId,
+      type: 'text',
+      content,
+      reactions: {},
+      createdAt: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, optimisticMsg]);
+    if (!textOverride) setInputText('');
+
     getSocket().emit('chat:message', {
       sessionId,
       content,
-      clientTempId: 'tmp-' + Date.now(),
+      clientTempId: tempId,
     });
-    if (!textOverride) setInputText('');
     getSocket().emit('chat:typing', { sessionId, isTyping: false });
   };
 
   const handleSendVoice = (payload: { audioUrl: string; durationSec: number; waveform: number[] }) => {
     if (!sessionId || chatEndedReason) return;
+    if (!isVerified) {
+      setNeedVerificationOpen(true);
+      return;
+    }
     getSocket().emit('chat:voice', {
       sessionId,
       audioUrl: payload.audioUrl,
       durationSec: payload.durationSec,
       waveform: payload.waveform,
     });
+  };
+
+  const handleCallTrigger = (callType: 'voice' | 'video') => {
+    if (chatEndedReason) return;
+    if (!isVerified) {
+      setNeedVerificationOpen(true);
+      return;
+    }
+    if (sessionId) {
+      getSocket().emit('call:initiate', { sessionId, callType });
+    }
   };
 
   const handleTypingChange = (val: string) => {
@@ -378,24 +533,7 @@ export const HomePage: React.FC = () => {
     if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = window.setTimeout(() => {
       getSocket().emit('chat:typing', { sessionId, isTyping: false });
-    }, 1500);
-  };
-
-  const handleNextClick = () => {
-    if (chatEndedReason) {
-      joinQueue(mode);
-      return;
-    }
-    if (!nextConfirm) {
-      setNextConfirm(true);
-      setTimeout(() => setNextConfirm(false), 3000);
-      return;
-    }
-    setNextConfirm(false);
-    if (sessionId) {
-      getSocket().emit('chat:next', { sessionId });
-    }
-    joinQueue(mode);
+    }, 1400);
   };
 
   const handleLeaveChat = () => {
@@ -411,15 +549,28 @@ export const HomePage: React.FC = () => {
     setMenuOpen(false);
     if (!sessionId) return;
     getSocket().emit('block:submit', { sessionId });
-    joinQueue(mode);
+    joinQueue(mode, genderFilter);
   };
 
   const handleReportSubmit = (reason: string) => {
     setReportOpen(false);
     if (!sessionId) return;
     getSocket().emit('report:submit', { sessionId, reason });
-    joinQueue(mode);
+    joinQueue(mode, genderFilter);
   };
+
+  const onToggleReact = useCallback((msgId: string) => {
+    setReactTargetId((prev) => (prev === msgId ? null : msgId));
+  }, []);
+
+  const onPickEmoji = useCallback((msg: ChatMessage, emoji: string) => {
+    getSocket().emit('chat:react', {
+      sessionId: msg.sessionId,
+      messageId: msg.id,
+      emoji,
+    });
+    setReactTargetId(null);
+  }, []);
 
   const lastSentSelfMsgId = [...messages]
     .reverse()
@@ -431,7 +582,7 @@ export const HomePage: React.FC = () => {
 
   if (ban?.banned) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center px-4 py-16">
+      <div className="min-h-[100dvh] flex flex-col items-center justify-center px-4 py-16">
         <TopBar />
         <BanScreen ban={ban} />
       </div>
@@ -439,10 +590,9 @@ export const HomePage: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-[100dvh] flex flex-col">
       {stage !== 'chat' && <TopBar />}
 
-      {/* Incoming Friend Invite Toast */}
       {incomingInvite && (
         <div className="fixed top-16 left-1/2 z-50 -translate-x-1/2 flex items-center gap-3 rounded-2xl px-4 py-3 ts-card">
           <span className="text-xs font-bold">
@@ -477,188 +627,104 @@ export const HomePage: React.FC = () => {
         </div>
       )}
 
-      {/* STAGE 1: LANDING CARD (Exact twostrangers.bd replica) */}
+      {/* STAGE 1: LANDING CARD (100% identical to twostrangers.bd + HD 3D icon) */}
       {stage === 'landing' && (
-        <main className="flex-1 flex flex-col items-center justify-center px-4 pt-16 pb-8">
-          <div className="min-h-[calc(100vh-7rem)] flex flex-col items-center justify-center w-full">
-            <div className="w-full max-w-[440px] rounded-[28px] p-7 sm:p-9 ts-card">
+        <main className="flex-1 flex flex-col items-center justify-between px-4 pt-14 pb-6">
+          <div className="flex-1 flex items-center justify-center w-full">
+            <div className="w-full max-w-[440px] rounded-[26px] p-7 sm:p-9 ts-card">
               <div className="flex flex-col items-start">
-                <Logo size={60} hero />
-              <div
-                className="mt-2.5 text-sm font-bold tracking-tight"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                Two Strangers
+                <Logo size={46} hero />
+                <div
+                  className="mt-2.5 text-sm font-bold tracking-tight"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Two Strangers
+                </div>
+
+                <h1 className="mt-4 text-[34px] sm:text-[38px] font-extrabold leading-[1.08] tracking-[-0.03em]">
+                  Talk to one random stranger.
+                </h1>
+
+                <p className="mt-3 text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Text only. No signup.
+                </p>
+
+                <div className="mt-4 flex items-center gap-2 text-sm">
+                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
+                  <span className="font-extrabold">{onlineCount.toLocaleString()}</span>
+                  <span style={{ color: 'var(--text-secondary)' }}>strangers online now</span>
+                </div>
               </div>
 
-              <h1 className="mt-4 text-[34px] sm:text-[38px] font-extrabold leading-[1.08] tracking-[-0.03em]">
-                Talk to one random stranger.
-              </h1>
+              <div className="mt-6 flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setStage('rules')}
+                  className="flex-1 h-14 rounded-full text-base font-extrabold ts-btn-primary cursor-pointer"
+                >
+                  Start chatting
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStage('rules')}
+                  aria-label="Start chatting"
+                  className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full ts-btn-primary cursor-pointer"
+                >
+                  <ArrowRight className="h-5 w-5" />
+                </button>
+              </div>
 
-              <p className="mt-3 text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-                Text, voice &amp; video. Instant &amp; verified options.
+              <div className="mt-5 flex justify-center">
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold ts-surface"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  Zero history
+                </span>
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-xs font-medium">
+                <span className="flex items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                  No signup, no profile
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                  Chats are temporary
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                  Deleted when you leave
+                </span>
+              </div>
+
+              <p
+                className="mt-4 text-center text-[11px] leading-relaxed"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                We keep no chat history: a chat is deleted as soon as you both leave it. Only a
+                reported chat is kept, for safety review. You must be 18 or older to use this site.
               </p>
-
-              <div className="mt-4 flex items-center gap-2 text-sm">
-                <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
-                <span className="font-extrabold">{onlineCount.toLocaleString()}</span>
-                <span style={{ color: 'var(--text-secondary)' }}>strangers online now</span>
-              </div>
             </div>
-
-            {/* Primary CTA + Quick Arrow */}
-            <div className="mt-6 flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setStage('rules')}
-                className="flex-1 h-14 rounded-full text-base font-extrabold ts-btn-primary cursor-pointer"
-              >
-                Start chatting
-              </button>
-              <button
-                type="button"
-                onClick={() => setStage('rules')}
-                aria-label="Continue to chat setup"
-                className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full ts-btn-primary cursor-pointer"
-              >
-                <ArrowRight className="h-5 w-5" />
-              </button>
-            </div>
-
-            {/* TrueLove Quick Entry Pill */}
-            <button
-              type="button"
-              onClick={() => {
-                if (!user?.isVerified) {
-                  setVerifiedModalOpen(true);
-                } else {
-                  setMode('truelove');
-                  setStage('rules');
-                }
-              }}
-              className="mt-3 w-full flex items-center justify-between rounded-2xl px-4 py-2.5 text-xs font-bold ts-surface transition hover:border-rose-400/40 cursor-pointer"
-            >
-              <span className="flex items-center gap-2">
-                <Heart className="h-4 w-4 text-rose-400" />
-                <span>TrueLove Dating Mode</span>
-              </span>
-              <span
-                className="rounded-full px-2 py-0.5 text-[10px] font-bold"
-                style={{
-                  backgroundColor: user?.isVerified
-                    ? 'rgba(244,78,99,0.18)'
-                    : 'var(--accent-soft)',
-                  color: user?.isVerified ? '#FDA4AF' : 'var(--accent)',
-                }}
-              >
-                {user?.isVerified ? 'Unlocked' : 'Face Verify to Unlock'}
-              </span>
-            </button>
-
-            {/* Saved Chat History Badge */}
-            <div className="mt-5 flex justify-center">
-              <Link
-                to="/history"
-                className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold ts-surface transition hover:opacity-85"
-                style={{ color: 'var(--accent)' }}
-              >
-                <Lock className="h-3.5 w-3.5" />
-                Saved chat history &amp; verified perks
-              </Link>
-            </div>
-
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-xs font-medium">
-              <span className="flex items-center gap-1.5">
-                <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                No signup required
-              </span>
-              <span className="flex items-center gap-1.5">
-                <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                Voice &amp; Video calls
-              </span>
-              <span className="flex items-center gap-1.5">
-                <Check className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                Chat history saved safely
-              </span>
-            </div>
-
-            <p
-              className="mt-4 text-center text-[11px] leading-relaxed"
-              style={{ color: 'var(--text-muted)' }}
-            >
-              All your chats, voice notes, and call logs are saved in your database history for
-              instant replay. Face verification unlocks TrueLove Mode &amp; Verified Perks. You
-              must be 18 or older to use this site.
-            </p>
           </div>
 
           <footer
-            className="mt-8 flex items-center gap-2 text-xs underline-offset-4"
+            className="mt-6 flex items-center gap-2 text-xs underline-offset-4"
             style={{ color: 'var(--text-muted)' }}
           >
             <Link to="/help" className="hover:underline">Help</Link>
             <span>·</span>
             <Link to="/feedback" className="hover:underline">Feedback</Link>
             <span>·</span>
-            <Link to="/safety" className="hover:underline">Safety</Link>
-            <span>·</span>
             <Link to="/terms" className="hover:underline">Terms</Link>
             <span>·</span>
             <Link to="/privacy" className="hover:underline">Privacy</Link>
           </footer>
-          </div>
-
-          {/* Below-the-fold Semantic SEO & Bangladesh Guide Section */}
-          <section
-            aria-label="About Two Strangers BD"
-            className="mt-16 w-full max-w-3xl rounded-3xl p-6 sm:p-8 ts-card space-y-5"
-          >
-            <div className="space-y-2">
-              <h2 className="text-lg font-extrabold tracking-tight">
-                Two Strangers BD (2 Strangers) — Bangladesh&apos;s Modern Random Stranger Chat
-              </h2>
-              <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                Welcome to <strong>Two Strangers BD</strong> (also searched as{' '}
-                <strong>2 Strangers</strong> or <strong>2 Strangers BD</strong>) — talk one-on-one
-                with a random stranger from <strong>Only Bangladesh</strong> (Dhaka, Chattogram,
-                Sylhet, Rajshahi, Khulna) or <strong>Worldwide</strong>. Enjoy instant anonymous
-                text chat, waveform voice messages, encrypted HD WebRTC voice &amp; video calls,
-                and full saved chat history.
-              </p>
-              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                বাংলাদেশের সবচেয়ে নিরাপদ ও আধুনিক র‍্যান্ডম স্ট্রেঞ্জার চ্যাট — অপরিচিতদের সাথে
-                টেক্সট, ভয়েস মেসেজ, ভয়েস ও ভিডিও কল এবং ফেস ভেরিফাইড TrueLove মোড।
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div className="rounded-2xl p-4 ts-surface">
-                <h3 className="font-extrabold">Only Bangladesh &amp; Worldwide</h3>
-                <p className="mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  Connect instantly with verified Bangladeshi users or meet global friends with
-                  automatic Bangla/English safety filtering.
-                </p>
-              </div>
-              <div className="rounded-2xl p-4 ts-surface">
-                <h3 className="font-extrabold">Face Verified TrueLove Mode</h3>
-                <p className="mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  Tinder-style biometric face verification unlocks TrueLove Mode to search toward
-                  opposite verified genders with compatibility scores.
-                </p>
-              </div>
-              <div className="rounded-2xl p-4 ts-surface">
-                <h3 className="font-extrabold">Chat to Earn (Verified Females)</h3>
-                <p className="mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  Female Verified Users earn BDT rewards automatically from active chats, voice
-                  notes, and calls, with payouts via bKash &amp; Nagad.
-                </p>
-              </div>
-            </div>
-          </section>
         </main>
       )}
 
-      {/* STAGE 2: BEFORE YOU START (Exact rules + Region + Standard/TrueLove Mode + Gender Filter) */}
+      {/* STAGE 2: BEFORE YOU START (100% identical to twostrangers.bd) */}
       {stage === 'rules' && (
         <main className="flex-1 flex flex-col items-center justify-center px-4 pt-16 pb-10">
           <div className="w-full max-w-[460px]">
@@ -674,7 +740,6 @@ export const HomePage: React.FC = () => {
               <h1 className="text-xl font-extrabold tracking-tight">Before you start</h1>
             </div>
 
-            {/* 6 Community Rule Badges */}
             <div className="rounded-3xl p-4 ts-card space-y-2.5">
               {[
                 { badge: 'AGE 18', text: 'You must be 18 or older. If you are younger, please leave.' },
@@ -697,11 +762,9 @@ export const HomePage: React.FC = () => {
             </div>
 
             <p className="mt-2.5 px-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              Your chat history is saved to your personal SQLite History. Reported chats are reviewed
-              for safety.
+              Chats are deleted when they end. Reported chats are saved so we can review them.
             </p>
 
-            {/* Region Selector */}
             <div className="mt-4 rounded-3xl p-4 ts-card">
               <div className="mb-2.5 text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
                 Who do you want to meet?
@@ -734,102 +797,6 @@ export const HomePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Chat Mode: Standard vs TrueLove Dating Mode */}
-            <div className="mt-3 rounded-3xl p-4 ts-card">
-              <div className="mb-2.5 flex items-center justify-between text-xs font-bold">
-                <span style={{ color: 'var(--text-secondary)' }}>Choose chat mode</span>
-                {user?.isVerified && (
-                  <button
-                    type="button"
-                    onClick={() => setTrueLoveModalOpen(true)}
-                    className="text-[11px] font-bold hover:underline cursor-pointer"
-                    style={{ color: 'var(--accent)' }}
-                  >
-                    Edit Dating Profile
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setMode('random')}
-                  className="flex flex-col items-start rounded-2xl border p-3 text-left transition cursor-pointer"
-                  style={{
-                    borderColor: mode === 'random' ? 'var(--accent)' : 'var(--border-subtle)',
-                    backgroundColor: mode === 'random' ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                  }}
-                >
-                  <span className="text-xs font-extrabold">Random Chat</span>
-                  <span className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    Text, voice &amp; video
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!user?.isVerified) {
-                      setVerifiedModalOpen(true);
-                    } else {
-                      setMode('truelove');
-                    }
-                  }}
-                  className="flex flex-col items-start rounded-2xl border p-3 text-left transition cursor-pointer"
-                  style={{
-                    borderColor: mode === 'truelove' ? '#F44E63' : 'var(--border-subtle)',
-                    backgroundColor:
-                      mode === 'truelove' ? 'rgba(244,78,99,0.14)' : 'var(--bg-surface)',
-                  }}
-                >
-                  <span className="flex items-center gap-1.5 text-xs font-extrabold">
-                    <Heart className="h-3.5 w-3.5 text-rose-400" />
-                    TrueLove Mode
-                  </span>
-                  <span className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    {user?.isVerified ? 'Verified dating match' : 'Requires Face Verify'}
-                  </span>
-                </button>
-              </div>
-
-              {/* Opposite Verified Gender Filter in TrueLove Mode */}
-              {mode === 'truelove' && user?.isVerified && (
-                <div className="mt-3 rounded-2xl p-3 ts-surface">
-                  <div className="mb-2 flex items-center justify-between text-[11px] font-bold">
-                    <span className="text-rose-300">TrueLove Gender Search Filter</span>
-                    <span style={{ color: 'var(--text-muted)' }}>
-                      You: {user.verifiedGender === 'female' ? 'Verified Female' : 'Verified Male'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setGenderFilter('opposite')}
-                      className={`rounded-xl py-2 text-xs font-bold border cursor-pointer ${
-                        genderFilter === 'opposite'
-                          ? 'border-rose-400 bg-rose-500/20 text-rose-200'
-                          : 'border-white/10'
-                      }`}
-                    >
-                      Only Verified {user.verifiedGender === 'female' ? 'Males' : 'Females'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setGenderFilter('all')}
-                      className={`rounded-xl py-2 text-xs font-bold border cursor-pointer ${
-                        genderFilter === 'all'
-                          ? 'border-rose-400 bg-rose-500/20 text-rose-200'
-                          : 'border-white/10'
-                      }`}
-                    >
-                      All Verified Genders
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* 18+ Agreement Checkbox */}
             <label className="mt-3 flex items-start gap-3 rounded-3xl p-4 ts-card cursor-pointer">
               <input
                 type="checkbox"
@@ -850,22 +817,6 @@ export const HomePage: React.FC = () => {
               </span>
             </label>
 
-            {/* Human Check Box (Replaces external Turnstile on localhost) */}
-            <div className="mt-3 flex items-center justify-between rounded-2xl px-4 py-3 ts-card">
-              <label className="flex items-center gap-2.5 text-xs font-semibold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={humanChecked}
-                  onChange={(e) => setHumanChecked(e.target.checked)}
-                  className="h-4 w-4 accent-emerald-500 cursor-pointer"
-                />
-                <span>Human verification passed</span>
-              </label>
-              <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-400">
-                <UserCheck className="h-3.5 w-3.5" /> Ready
-              </span>
-            </div>
-
             {clientWarning && (
               <div className="mt-3 rounded-2xl px-4 py-2.5 text-xs font-semibold text-red-300 bg-red-500/15 border border-red-400/30">
                 {clientWarning}
@@ -874,23 +825,23 @@ export const HomePage: React.FC = () => {
 
             <button
               type="button"
-              disabled={!agreed18 || !humanChecked}
-              onClick={() => joinQueue(mode)}
+              disabled={!agreed18}
+              onClick={() => joinQueue('random', 'all')}
               className="mt-4 w-full h-14 rounded-full text-base font-extrabold ts-btn-primary cursor-pointer"
             >
-              {mode === 'truelove' ? 'Find TrueLove Match' : 'Start chatting'}
+              Start chatting
             </button>
           </div>
         </main>
       )}
 
-      {/* STAGE 3: SEARCHING / QUEUE SCREEN */}
+      {/* STAGE 3: REAL MATCHMAKING SEARCHING SCREEN (Zero Demo) */}
       {stage === 'searching' && (
         <main className="flex-1 flex flex-col items-center justify-center px-4">
           <div className="w-full max-w-md rounded-3xl p-8 text-center ts-card">
             <div className="relative mx-auto mb-5 flex h-20 w-20 items-center justify-center rounded-full bg-emerald-500/15">
               <span className="pulse-ring absolute inset-0 rounded-full border-2 border-emerald-400" />
-              <Logo size={38} />
+              <Logo size={42} />
             </div>
             <h2 className="text-xl font-extrabold">
               {mode === 'truelove'
@@ -899,47 +850,56 @@ export const HomePage: React.FC = () => {
             </h2>
             <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               {mode === 'truelove'
-                ? `Matching with opposite verified gender (${
-                    user?.verifiedGender === 'female' ? 'Verified Males' : 'Verified Females'
-                  }) · ${region === 'bangladesh' ? 'Bangladesh' : 'Worldwide'}`
+                ? `Matching with verified ${
+                    genderFilter === 'opposite'
+                      ? user?.verifiedGender === 'female'
+                        ? 'males'
+                        : 'females'
+                      : 'members'
+                  } · ${region === 'bangladesh' ? 'Only Bangladesh' : 'Worldwide'}`
                 : `Queue: ${region === 'bangladesh' ? 'Only Bangladesh' : 'Worldwide'}`}
             </p>
 
-            <div className="mt-6 flex flex-col gap-2.5">
-              <button
-                type="button"
-                onClick={startDemoChat}
-                className="inline-flex items-center justify-center gap-2 rounded-2xl py-3 text-xs font-extrabold ts-btn-primary cursor-pointer"
-              >
-                <Sparkles className="h-4 w-4" />
-                Chat with Demo Stranger Now (Solo Test)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  getSocket().emit('queue:leave');
-                  setStage('rules');
-                }}
-                className="rounded-2xl py-2.5 text-xs font-bold ts-surface cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                getSocket().emit('queue:leave');
+                setStage('rules');
+              }}
+              className="mt-6 w-full rounded-full py-3 text-xs font-bold ts-surface transition hover:opacity-85 cursor-pointer"
+            >
+              Cancel
+            </button>
           </div>
         </main>
       )}
 
-      {/* STAGE 4: LIVE CHAT ROOM (Exact Two Strangers chat layout + Phase 2 Voice/Video/TrueLove) */}
+      {/* STAGE 4: LIVE CHAT PAGE (100% twostrangers.bd + Menu Bar Sidebar + Locked Calls/Voice Msg) */}
       {stage === 'chat' && (
-        <div className="mx-auto flex h-screen w-full max-w-2xl flex-col px-2 sm:px-4 py-2 sm:py-4">
+        <div
+          className="mx-auto flex h-[100dvh] w-full max-w-2xl flex-col px-2 sm:px-4 py-2 sm:py-3"
+          style={{ overscrollBehavior: 'contain' }}
+        >
           <div className="flex flex-1 flex-col overflow-hidden rounded-[26px] ts-card">
             {/* Chat Header */}
             <div
-              className="relative flex items-center justify-between border-b px-4 py-3"
+              className="relative flex items-center justify-between border-b px-3 sm:px-4 py-3"
               style={{ borderColor: 'var(--border-subtle)' }}
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {/* Menu Bar button: ONLY opens sidebar when pressed */}
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen(true)}
+                  aria-label="Open menu sidebar"
+                  title="Perks & Menu"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full ts-surface transition hover:opacity-85 cursor-pointer"
+                >
+                  <Menu className="h-4 w-4" style={{ color: 'var(--text-primary)' }} />
+                </button>
+
                 <Logo size={32} />
+
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="truncate text-sm font-extrabold">{peerLabel}</span>
@@ -949,18 +909,20 @@ export const HomePage: React.FC = () => {
                         className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300"
                       >
                         <ShieldCheck className="h-3 w-3" />
-                        Verified
                       </span>
                     )}
                     {mode === 'truelove' && compatibility && (
                       <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-300">
-                        {compatibility.score}% Match
+                        {compatibility.score}%
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    <span className="flex items-center gap-1">
-                      <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                  <div
+                    className="flex items-center gap-1.5 text-[11px]"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                    <span>
                       <strong>{onlineCount.toLocaleString()}</strong> online
                     </span>
                     {peer?.country && peer.country !== (user?.country || 'BD') && (
@@ -968,36 +930,46 @@ export const HomePage: React.FC = () => {
                         · {countryFlag(peer.country)} From {countryName(peer.country)}
                       </span>
                     )}
-                    {isDemoSession && <span className="text-emerald-400">· Demo Partner</span>}
                   </div>
                 </div>
               </div>
 
-              {/* Phase 2 Voice Call, Video Call & 3-dot Menu */}
+              {/* Voice Call & Video Call (Locked when unverified) + 3-dot menu */}
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   disabled={Boolean(chatEndedReason)}
-                  onClick={() =>
-                    sessionId &&
-                    getSocket().emit('call:initiate', { sessionId, callType: 'voice' })
-                  }
-                  title="Start Voice Call"
-                  className="flex h-9 w-9 items-center justify-center rounded-full ts-surface transition hover:opacity-85 disabled:opacity-40 cursor-pointer"
+                  onClick={() => handleCallTrigger('voice')}
+                  title={isVerified ? 'Audio Call' : 'Audio Call (Verification required)'}
+                  className="relative flex h-9 w-9 items-center justify-center rounded-full ts-surface transition hover:opacity-85 disabled:opacity-40 cursor-pointer"
                 >
-                  <Phone className="h-4 w-4 text-emerald-400" />
+                  <Phone
+                    className="h-4 w-4"
+                    style={{ color: isVerified ? 'var(--accent)' : 'var(--text-muted)' }}
+                  />
+                  {!isVerified && (
+                    <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-neutral-900 border border-white/15">
+                      <Lock className="h-2.5 w-2.5 text-amber-300" />
+                    </span>
+                  )}
                 </button>
+
                 <button
                   type="button"
                   disabled={Boolean(chatEndedReason)}
-                  onClick={() =>
-                    sessionId &&
-                    getSocket().emit('call:initiate', { sessionId, callType: 'video' })
-                  }
-                  title="Start Video Call"
-                  className="flex h-9 w-9 items-center justify-center rounded-full ts-surface transition hover:opacity-85 disabled:opacity-40 cursor-pointer"
+                  onClick={() => handleCallTrigger('video')}
+                  title={isVerified ? 'Video Call' : 'Video Call (Verification required)'}
+                  className="relative flex h-9 w-9 items-center justify-center rounded-full ts-surface transition hover:opacity-85 disabled:opacity-40 cursor-pointer"
                 >
-                  <Video className="h-4 w-4 text-emerald-400" />
+                  <Video
+                    className="h-4 w-4"
+                    style={{ color: isVerified ? 'var(--accent)' : 'var(--text-muted)' }}
+                  />
+                  {!isVerified && (
+                    <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-neutral-900 border border-white/15">
+                      <Lock className="h-2.5 w-2.5 text-amber-300" />
+                    </span>
+                  )}
                 </button>
 
                 <button
@@ -1047,6 +1019,16 @@ export const HomePage: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      onClick={() => {
+                        toggleTheme();
+                        setMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-white/10 cursor-pointer"
+                    >
+                      Theme: {theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'}
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleLeaveChat}
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-white/10 cursor-pointer"
                     >
@@ -1060,13 +1042,12 @@ export const HomePage: React.FC = () => {
 
             {/* Messages Scroll Area */}
             <div className="flex-1 overflow-y-auto px-4 py-4 space-y-2.5">
-              <div className="text-center text-xs py-1" style={{ color: 'var(--text-muted)' }}>
+              <div className="py-1 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
                 {mode === 'truelove'
                   ? 'TrueLove Verified Match — say hi and break the ice!'
                   : 'You are now chatting with a stranger. Say hi!'}
               </div>
 
-              {/* TrueLove Match Card & Icebreakers */}
               {mode === 'truelove' && compatibility && (
                 <div className="mx-auto max-w-md rounded-2xl border border-rose-400/30 bg-rose-500/10 p-3.5 text-xs">
                   <div className="flex items-center justify-between font-extrabold text-rose-300">
@@ -1110,120 +1091,17 @@ export const HomePage: React.FC = () => {
                 </div>
               )}
 
-              {messages.map((msg) => {
-                if (msg.type === 'call_event' || msg.type === 'system') {
-                  return (
-                    <div
-                      key={msg.id}
-                      className="text-center text-[11px] py-1"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {msg.content}
-                    </div>
-                  );
-                }
-
-                const isSelf = msg.senderId === deviceId;
-                const reactionValues = Object.values(msg.reactions || {});
-
-                return (
-                  <div key={msg.id} className="space-y-1">
-                    <div className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}>
-                      <div className="group relative max-w-[78%]">
-                        <div
-                          onClick={() =>
-                            setReactTargetId((prev) => (prev === msg.id ? null : msg.id))
-                          }
-                          className="cursor-pointer rounded-[20px] px-3.5 py-2 text-sm leading-relaxed shadow-xs"
-                          style={{
-                            backgroundColor: isSelf
-                              ? 'var(--bubble-self-bg)'
-                              : 'var(--bubble-peer-bg)',
-                            color: isSelf
-                              ? 'var(--bubble-self-text)'
-                              : 'var(--bubble-peer-text)',
-                            border: isSelf ? 'none' : '1px solid var(--border-subtle)',
-                          }}
-                        >
-                          {msg.type === 'voice' && msg.audioUrl ? (
-                            <VoiceMessageBubble
-                              audioUrl={msg.audioUrl}
-                              durationSec={msg.audioDurationSec}
-                              waveform={msg.waveform}
-                              isSelf={isSelf}
-                            />
-                          ) : (
-                            <span className="whitespace-pre-wrap break-words">{msg.content}</span>
-                          )}
-                        </div>
-
-                        {reactionValues.length > 0 && (
-                          <div
-                            className={`mt-0.5 flex gap-1 ${
-                              isSelf ? 'justify-end' : 'justify-start'
-                            }`}
-                          >
-                            <span className="rounded-full px-1.5 py-0.5 text-xs ts-surface">
-                              {reactionValues.join(' ')}
-                            </span>
-                          </div>
-                        )}
-
-                        {reactTargetId === msg.id && (
-                          <div
-                            className={`mt-1 flex items-center gap-1 rounded-full px-2 py-1 ts-card ${
-                              isSelf ? 'justify-end' : 'justify-start'
-                            }`}
-                          >
-                            {QUICK_EMOJIS.map((em) => (
-                              <button
-                                key={em}
-                                type="button"
-                                onClick={() => {
-                                  getSocket().emit('chat:react', {
-                                    sessionId: msg.sessionId,
-                                    messageId: msg.id,
-                                    emoji: em,
-                                  });
-                                  setReactTargetId(null);
-                                }}
-                                className="text-sm hover:scale-125 transition cursor-pointer"
-                              >
-                                {em}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {isSelf && msg.id === lastSentSelfMsgId && (
-                      <div
-                        className="text-right text-[10px] font-bold pr-1"
-                        style={{ color: 'var(--accent)' }}
-                      >
-                        Seen
-                      </div>
-                    )}
-
-                    {msg.hadPiiRedacted && isSelf && (
-                      <div
-                        className="text-center text-[11px] px-4 py-1"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        Some parts were hidden. Phone numbers, links and abusive words are not
-                        allowed.
-                      </div>
-                    )}
-
-                    {msg.safetyNote && !isSelf && (
-                      <div className="mx-auto max-w-sm text-center text-[11px] font-medium text-red-400 px-3 py-1">
-                        {msg.safetyNote}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              {messages.map((msg) => (
+                <MessageRow
+                  key={msg.id}
+                  msg={msg}
+                  isSelf={msg.senderId === deviceId}
+                  isLastSeen={msg.id === lastSentSelfMsgId}
+                  reactTargetId={reactTargetId}
+                  onToggleReact={onToggleReact}
+                  onPickEmoji={onPickEmoji}
+                />
+              ))}
 
               {strikeAlert && (
                 <StrikeWarningCard strikeCount={strikeAlert.count} reason={strikeAlert.reason} />
@@ -1231,13 +1109,15 @@ export const HomePage: React.FC = () => {
 
               {peerTyping && (
                 <div className="flex justify-start">
-                  <div className="rounded-full px-3.5 py-2 text-xs ts-surface" style={{ color: 'var(--text-muted)' }}>
+                  <div
+                    className="rounded-full px-3.5 py-2 text-xs ts-surface"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
                     Stranger is typing...
                   </div>
                 </div>
               )}
 
-              {/* "Not strangers anymore?" Friend Card */}
               {friendOfferVisible && !friendOfferSent && (
                 <div className="mx-auto my-2 max-w-xs rounded-2xl p-4 text-center ts-surface">
                   <div className="text-xs font-extrabold">👋 Not strangers anymore?</div>
@@ -1288,7 +1168,7 @@ export const HomePage: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    onClick={() => joinQueue(mode)}
+                    onClick={() => joinQueue(mode, genderFilter)}
                     className="rounded-full px-5 py-2 text-xs font-extrabold ts-btn-primary cursor-pointer"
                   >
                     Find a new stranger
@@ -1305,7 +1185,7 @@ export const HomePage: React.FC = () => {
               </div>
             )}
 
-            {/* Bottom Composer Bar (Exact Two Strangers layout + Voice Recorder) */}
+            {/* Bottom Composer Bar */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1341,10 +1221,26 @@ export const HomePage: React.FC = () => {
                 }}
               />
 
-              <VoiceRecorder
-                onSendVoice={handleSendVoice}
-                disabled={Boolean(chatEndedReason)}
-              />
+              {/* Voice Message Button (Locked when unverified) */}
+              {isVerified ? (
+                <VoiceRecorder
+                  onSendVoice={handleSendVoice}
+                  disabled={Boolean(chatEndedReason)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  disabled={Boolean(chatEndedReason)}
+                  onClick={() => setNeedVerificationOpen(true)}
+                  title="Voice message (Verification required)"
+                  className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full ts-surface transition hover:opacity-85 disabled:opacity-40 cursor-pointer"
+                >
+                  <Mic className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
+                  <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-neutral-900 border border-white/15">
+                    <Lock className="h-2.5 w-2.5 text-amber-300" />
+                  </span>
+                </button>
+              )}
 
               <button
                 type="submit"
@@ -1359,37 +1255,54 @@ export const HomePage: React.FC = () => {
         </div>
       )}
 
+      {/* Slide-out Chat Sidebar (ONLY opens when Menu button is pressed) */}
+      <ChatMenuSidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        currentMode={mode}
+        genderFilter={genderFilter}
+        onSwitchMode={(nextMode, nextFilter) => {
+          setMode(nextMode);
+          setGenderFilter(nextFilter);
+          joinQueue(nextMode, nextFilter);
+        }}
+      />
+
       <ReportModal
         open={reportOpen}
         onClose={() => setReportOpen(false)}
         onSubmit={handleReportSubmit}
       />
 
-      <CallOverlay
-        call={activeCall}
-        peerLabel={peerLabel}
-        onAccept={() => {
-          if (activeCall) getSocket().emit('call:accept', { callId: activeCall.callId });
-        }}
-        onDecline={() => {
-          if (activeCall) {
-            getSocket().emit('call:decline', { callId: activeCall.callId });
-            setActiveCall(null);
-          }
-        }}
-        onEnd={() => {
-          if (activeCall) {
-            getSocket().emit('call:end', { callId: activeCall.callId });
-            setActiveCall(null);
-          }
-        }}
-        onUpgradeToVideo={() => {
-          if (activeCall) {
-            getSocket().emit('call:upgrade_video', { callId: activeCall.callId });
-            setActiveCall((prev) => (prev ? { ...prev, callType: 'video' } : prev));
-          }
-        }}
-      />
+      <Suspense fallback={null}>
+        {activeCall && (
+          <CallOverlay
+            call={activeCall}
+            peerLabel={peerLabel}
+            onAccept={() => {
+              if (activeCall) getSocket().emit('call:accept', { callId: activeCall.callId });
+            }}
+            onDecline={() => {
+              if (activeCall) {
+                getSocket().emit('call:decline', { callId: activeCall.callId });
+                setActiveCall(null);
+              }
+            }}
+            onEnd={() => {
+              if (activeCall) {
+                getSocket().emit('call:end', { callId: activeCall.callId });
+                setActiveCall(null);
+              }
+            }}
+            onUpgradeToVideo={() => {
+              if (activeCall) {
+                getSocket().emit('call:upgrade_video', { callId: activeCall.callId });
+                setActiveCall((prev) => (prev ? { ...prev, callType: 'video' } : prev));
+              }
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

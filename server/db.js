@@ -270,60 +270,9 @@ export function isUserBanned(userId) {
   return { banned: false, ...mod };
 }
 
-export function ensureDemoBotUsers() {
-  const now = new Date().toISOString();
-  const bots = [
-    {
-      id: 'demo-stranger-female',
-      display_name: 'Nadia (Demo)',
-      country: 'BD',
-      is_verified: 1,
-      verified_gender: 'female',
-      estimated_age: 23,
-      verification_confidence: 0.97,
-      truelove_bio: 'Coffee lover, late-night music, and meaningful conversations in Dhaka.',
-      truelove_interests: JSON.stringify(['Coffee', 'Music', 'Travel', 'Books', 'Photography']),
-      truelove_intent: 'Serious Relationship',
-    },
-    {
-      id: 'demo-stranger-male',
-      display_name: 'Arafat (Demo)',
-      country: 'BD',
-      is_verified: 1,
-      verified_gender: 'male',
-      estimated_age: 25,
-      verification_confidence: 0.96,
-      truelove_bio: 'Cricket, software engineering, road trips, and good tea.',
-      truelove_interests: JSON.stringify(['Cricket', 'Tech', 'Travel', 'Coffee', 'Movies']),
-      truelove_intent: 'Serious Relationship',
-    },
-  ];
-  for (const bot of bots) {
-    const exists = db.prepare('SELECT id FROM users WHERE id = ?').get(bot.id);
-    if (!exists) {
-      db.prepare(
-        `INSERT INTO users (
-          id, display_name, country, is_verified, verified_at, verified_gender,
-          estimated_age, verification_confidence, truelove_bio, truelove_interests,
-          truelove_intent, created_at, last_seen_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        bot.id,
-        bot.display_name,
-        bot.country,
-        bot.is_verified,
-        now,
-        bot.verified_gender,
-        bot.estimated_age,
-        bot.verification_confidence,
-        bot.truelove_bio,
-        bot.truelove_interests,
-        bot.truelove_intent,
-        now,
-        now
-      );
-    }
-  }
+// Clean up any legacy demo records
+try {
+  db.prepare("DELETE FROM users WHERE id LIKE 'demo-%'").run();
+} catch {
+  // ignore
 }
-
-ensureDemoBotUsers();

@@ -1,13 +1,22 @@
-import * as faceapi from '@vladmandic/face-api';
+import type * as FaceApiTypes from '@vladmandic/face-api';
 
+let faceApiModule: typeof FaceApiTypes | null = null;
 let modelsLoaded = false;
 let loadingPromise: Promise<void> | null = null;
+
+async function getFaceApi(): Promise<typeof FaceApiTypes> {
+  if (!faceApiModule) {
+    faceApiModule = await import('@vladmandic/face-api');
+  }
+  return faceApiModule;
+}
 
 export async function loadFaceModels(): Promise<void> {
   if (modelsLoaded) return;
   if (loadingPromise) return loadingPromise;
 
   loadingPromise = (async () => {
+    const faceapi = await getFaceApi();
     const modelUrl = '/models';
     await Promise.all([
       faceapi.nets.tinyFaceDetector.loadFromUri(modelUrl),
@@ -36,6 +45,7 @@ export async function analyzeFaceFromElement(
   input: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement
 ): Promise<FaceAnalysisResult | null> {
   await loadFaceModels();
+  const faceapi = await getFaceApi();
   const detection = await faceapi
     .detectSingleFace(input, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.45 }))
     .withFaceLandmarks(true)
@@ -51,7 +61,7 @@ export async function analyzeFaceFromElement(
   const rightEye = landmarks.getRightEye()[3];
   const eyeDist = Math.max(1, Math.abs(rightEye.x - leftEye.x));
   const noseMid = (leftEye.x + rightEye.x) / 2;
-  const yawRatio = (nose.x - noseMid) / eyeDist; // ~0 centered, >0.18 or <-0.18 turned
+  const yawRatio = (nose.x - noseMid) / eyeDist;
 
   const smileScore = detection.expressions.happy || 0;
   const gender = detection.gender === 'female' ? 'female' : 'male';

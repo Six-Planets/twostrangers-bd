@@ -9,20 +9,24 @@ import {
   isUserBanned,
 } from './db.js';
 import { filterMessage, applyStrike } from './filter.js';
-import { MatchmakingManager, computeCompatibility } from './matchmaking.js';
+import { MatchmakingManager } from './matchmaking.js';
 
-// Female Verified Users "Chat to Earn" rates (in BDT)
 const EARN_RATES = {
-  chat_message: 0.75,     // ৳0.75 per message sent/received in verified active chat
-  voice_message: 3.0,     // ৳3.00 per voice message sent/received
-  voice_call_min: 5.0,    // ৳5.00 per minute (credited at call end, minimum ৳2.00 for >=10s)
-  video_call_min: 10.0,   // ৳10.00 per minute (credited at call end, minimum ৳5.00 for >=10s)
-  truelove_bonus: 10.0,   // ৳10.00 TrueLove match engagement bonus (after 4+ msgs)
+  chat_message: 0.75,
+  voice_message: 3.0,
+  voice_call_min: 5.0,
+  video_call_min: 10.0,
+  truelove_bonus: 10.0,
 };
+
+const VERIFICATION_REQUIRED_MSG =
+  'Account verification is necessary for the safety/security of users on 2 strangers';
 
 export function creditFemaleEarnings(userId, sessionId, type, amountBdt, description) {
   if (!userId || amountBdt <= 0) return null;
-  const user = toPlain(db.prepare('SELECT id, is_verified, verified_gender, wallet_balance_bdt FROM users WHERE id = ?').get(userId));
+  const user = toPlain(
+    db.prepare('SELECT id, is_verified, verified_gender, wallet_balance_bdt FROM users WHERE id = ?').get(userId)
+  );
   if (!user || !user.is_verified || user.verified_gender !== 'female') return null;
 
   const rounded = Number(amountBdt.toFixed(2));
@@ -41,7 +45,9 @@ export function creditFemaleEarnings(userId, sessionId, type, amountBdt, descrip
      WHERE id = ?`
   ).run(rounded, rounded, userId);
 
-  const updated = toPlain(db.prepare('SELECT wallet_balance_bdt, total_earned_bdt FROM users WHERE id = ?').get(userId));
+  const updated = toPlain(
+    db.prepare('SELECT wallet_balance_bdt, total_earned_bdt FROM users WHERE id = ?').get(userId)
+  );
   return {
     ledgerId,
     type,
@@ -56,9 +62,9 @@ export function initSocketServer(io) {
   const mm = new MatchmakingManager();
   const userSockets = new Map(); // userId -> Set<socketId>
   const socketUsers = new Map(); // socketId -> userId
-  const activeSessions = new Map(); // sessionId -> { id, mode, region, userA, userB, msgA, msgB, hadFlag, friendOffered, friendVoteA, friendVoteB, trueloveBonusGiven, isDemo, demoBotId }
+  const activeSessions = new Map(); // sessionId -> state
   const userSessionMap = new Map(); // userId -> sessionId
-  const activeCalls = new Map(); // callId -> { id, sessionId, callerId, calleeId, callType, startedAt, answeredAt }
+  const activeCalls = new Map(); // callId -> callState
 
   function emitToUser(userId, event, payload) {
     const sockets = userSockets.get(userId);
@@ -69,7 +75,6 @@ export function initSocketServer(io) {
   }
 
   function broadcastOnlineCount() {
-    // Include realistic base indicator + actual active connected sockets
     const realCount = userSockets.size;
     io.emit('stats:online', {
       realOnline: realCount,
@@ -80,9 +85,7 @@ export function initSocketServer(io) {
   function notifyFriendsPresence(userId, isOnline) {
     const rows = toPlainList(
       db
-        .prepare(
-          `SELECT friend_code, user_a_id, user_b_id FROM friendships WHERE user_a_id = ? OR user_b_id = ?`
-        )
+        .prepare(`SELECT friend_code, user_a_id, user_b_id FROM friendships WHERE user_a_id = ? OR user_b_id = ?`)
         .all(userId, userId)
     );
     for (const row of rows) {
@@ -106,7 +109,7 @@ export function initSocketServer(io) {
     }));
   }
 
-  function startSessionBetween(userAId, userBId, { mode, region, compatibility, isDemo = false, demoBotId = null }) {
+  function startSessionBetween(userAId, userBId, { mode, region, compatibility }) {
     const userA = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(userAId));
     const userB = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(userBId));
 
@@ -133,23 +136,19 @@ export function initSocketServer(io) {
       friendVoteA: null,
       friendVoteB: null,
       trueloveBonusGiven: false,
-      isDemo,
-      demoBotId,
     };
 
     activeSessions.set(sessionId, sessionState);
     userSessionMap.set(userAId, sessionId);
-    if (!isDemo) {
-      userSessionMap.set(userBId, sessionId);
-    }
+    userSessionMap.set(userBId, sessionId);
 
-    const buildPeerInfo = (self, peer) => {
+    const buildPeerInfo = (peer) => {
       const base = {
         country: peer?.country || 'BD',
         isVerified: Boolean(peer?.is_verified),
         verifiedGender: peer?.is_verified ? peer?.verified_gender : null,
       };
-      if (mode === 'truelove' || isDemo) {
+      if (mode === 'truelove') {
         return {
           ...base,
           displayName: peer?.display_name || 'Verified Match',
@@ -172,21 +171,17 @@ export function initSocketServer(io) {
       sessionId,
       mode,
       region,
-      isDemo,
-      peer: buildPeerInfo(userA, userB),
+      peer: buildPeerInfo(userB),
       compatibility: compatibility || null,
     });
 
-    if (!isDemo) {
-      emitToUser(userBId, 'chat:matched', {
-        sessionId,
-        mode,
-        region,
-        isDemo: false,
-        peer: buildPeerInfo(userB, userA),
-        compatibility: compatibility || null,
-      });
-    }
+    emitToUser(userBId, 'chat:matched', {
+      sessionId,
+      mode,
+      region,
+      peer: buildPeerInfo(userA),
+      compatibility: compatibility || null,
+    });
 
     return sessionState;
   }
@@ -197,9 +192,8 @@ export function initSocketServer(io) {
 
     activeSessions.delete(sessionId);
     if (userSessionMap.get(sess.userA) === sessionId) userSessionMap.delete(sess.userA);
-    if (!sess.isDemo && userSessionMap.get(sess.userB) === sessionId) userSessionMap.delete(sess.userB);
+    if (userSessionMap.get(sess.userB) === sessionId) userSessionMap.delete(sess.userB);
 
-    // End any active call in this session
     for (const [callId, call] of activeCalls.entries()) {
       if (call.sessionId === sessionId) {
         finalizeCall(callId, 'ended');
@@ -214,9 +208,7 @@ export function initSocketServer(io) {
 
     const peerId = sess.userA === endedByUserId ? sess.userB : sess.userA;
     emitToUser(endedByUserId, 'chat:ended', { sessionId, reason, bySelf: true });
-    if (!sess.isDemo) {
-      emitToUser(peerId, 'chat:ended', { sessionId, reason, bySelf: false });
-    }
+    emitToUser(peerId, 'chat:ended', { sessionId, reason, bySelf: false });
   }
 
   function finalizeCall(callId, status = 'ended') {
@@ -236,7 +228,6 @@ export function initSocketServer(io) {
       callId
     );
 
-    // Save call event message into chat history
     const eventMsgId = uuidv4();
     const label =
       status === 'declined'
@@ -259,11 +250,8 @@ export function initSocketServer(io) {
       createdAt: now.toISOString(),
     };
     emitToUser(call.callerId, 'chat:message', callEventPayload);
-    if (!call.callerId.startsWith('demo-') && !call.calleeId.startsWith('demo-')) {
-      emitToUser(call.calleeId, 'chat:message', callEventPayload);
-    }
+    emitToUser(call.calleeId, 'chat:message', callEventPayload);
 
-    // Credit Chat-to-Earn for answered calls >= 10s
     if (durationSec >= 10) {
       const minutes = Math.max(0.4, durationSec / 60);
       const rate = call.callType === 'video' ? EARN_RATES.video_call_min : EARN_RATES.voice_call_min;
@@ -271,8 +259,13 @@ export function initSocketServer(io) {
       const desc = `${call.callType === 'video' ? 'Video' : 'Voice'} call reward (${durationSec}s)`;
 
       for (const uid of [call.callerId, call.calleeId]) {
-        if (uid.startsWith('demo-')) continue;
-        const reward = creditFemaleEarnings(uid, call.sessionId, call.callType === 'video' ? 'video_call' : 'voice_call', amount, desc);
+        const reward = creditFemaleEarnings(
+          uid,
+          call.sessionId,
+          call.callType === 'video' ? 'video_call' : 'voice_call',
+          amount,
+          desc
+        );
         if (reward) {
           emitToUser(uid, 'earnings:credited', reward);
         }
@@ -280,75 +273,8 @@ export function initSocketServer(io) {
     }
 
     emitToUser(call.callerId, 'call:ended', { callId, sessionId: call.sessionId, status, durationSec });
-    if (!call.calleeId.startsWith('demo-')) {
-      emitToUser(call.calleeId, 'call:ended', { callId, sessionId: call.sessionId, status, durationSec });
-    }
+    emitToUser(call.calleeId, 'call:ended', { callId, sessionId: call.sessionId, status, durationSec });
     return { callId, durationSec, status };
-  }
-
-  function scheduleDemoBotReply(sess, userId, incomingText) {
-    if (!sess?.isDemo) return;
-    const botId = sess.demoBotId;
-
-    setTimeout(() => {
-      if (!activeSessions.has(sess.id)) return;
-      emitToUser(userId, 'chat:typing', { sessionId: sess.id, isTyping: true });
-
-      setTimeout(() => {
-        if (!activeSessions.has(sess.id)) return;
-        emitToUser(userId, 'chat:typing', { sessionId: sess.id, isTyping: false });
-
-        const lower = (incomingText || '').toLowerCase();
-        let reply = 'Haha nice! Kemon acho? How is your day going?';
-        if (lower.includes('hi') || lower.includes('hello') || lower.includes('hey')) {
-          reply = 'Hey! So nice to meet you here on Two Strangers. Where are you chatting from?';
-        } else if (lower.includes('kemon') || lower.includes('how are')) {
-          reply = 'Ami bhalo achi! Just relaxing with some tea. How about you?';
-        } else if (lower.includes('truelove') || lower.includes('love') || lower.includes('date')) {
-          reply = 'TrueLove mode is awesome—knowing everyone here is face-verified makes chatting feel so much safer!';
-        } else if (lower.includes('voice') || lower.includes('call')) {
-          reply = 'You can send a voice note or tap the Voice / Video Call buttons at the top right anytime!';
-        } else if (lower.includes('cricket') || lower.includes('music') || lower.includes('coffee')) {
-          reply = 'Oh I love that too! Honestly could talk about that for hours.';
-        }
-
-        const msgId = uuidv4();
-        const now = new Date().toISOString();
-        db.prepare(
-          `INSERT INTO messages (id, session_id, sender_id, type, raw_content, filtered_content, created_at)
-           VALUES (?, ?, ?, 'text', ?, ?, ?)`
-        ).run(msgId, sess.id, botId, reply, reply, now);
-
-        sess.msgB += 1;
-        db.prepare(`UPDATE chat_sessions SET msg_count_b = ? WHERE id = ?`).run(sess.msgB, sess.id);
-
-        emitToUser(userId, 'chat:message', {
-          id: msgId,
-          sessionId: sess.id,
-          senderId: botId,
-          type: 'text',
-          content: reply,
-          reactions: {},
-          createdAt: now,
-        });
-
-        // Credit female user if verified female chatting with demo stranger
-        const earn = creditFemaleEarnings(
-          userId,
-          sess.id,
-          'chat_message',
-          EARN_RATES.chat_message,
-          'Active chat message reward'
-        );
-        if (earn) emitToUser(userId, 'earnings:credited', earn);
-
-        // Offer friend card at >= 10 messages each, or earlier in demo at 4 messages
-        if (!sess.friendOffered && sess.msgA >= 4 && sess.msgB >= 4) {
-          sess.friendOffered = true;
-          emitToUser(userId, 'friend:offer', { sessionId: sess.id });
-        }
-      }, 950);
-    }, 350);
   }
 
   io.on('connection', (socket) => {
@@ -385,13 +311,17 @@ export function initSocketServer(io) {
         return;
       }
 
-      // End any existing session cleanly
+      const user = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(userId));
+      if (mode === 'truelove' && !user?.is_verified) {
+        socket.emit('verification:required', { message: VERIFICATION_REQUIRED_MSG });
+        return;
+      }
+
       const oldSessionId = userSessionMap.get(userId);
       if (oldSessionId) {
         endSession(oldSessionId, userId, 'next');
       }
 
-      const user = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(userId));
       const result = mm.findMatch({
         socketId: socket.id,
         userId,
@@ -416,30 +346,6 @@ export function initSocketServer(io) {
       } else {
         socket.emit('queue:waiting', { mode, region, queueSize: mm.getQueueCount() });
       }
-    });
-
-    socket.on('queue:demo', ({ mode = 'random', region = 'worldwide' } = {}) => {
-      const userId = socketUsers.get(socket.id);
-      if (!userId) return;
-
-      const oldSessionId = userSessionMap.get(userId);
-      if (oldSessionId) {
-        endSession(oldSessionId, userId, 'next');
-      }
-      mm.removeUser(userId);
-
-      const user = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(userId));
-      const botId = user?.verified_gender === 'female' ? 'demo-stranger-male' : 'demo-stranger-female';
-      const botUser = toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(botId));
-      const compat = mode === 'truelove' ? computeCompatibility(user, botUser) : null;
-
-      startSessionBetween(userId, botId, {
-        mode,
-        region,
-        compatibility: compat,
-        isDemo: true,
-        demoBotId: botId,
-      });
     });
 
     socket.on('queue:leave', () => {
@@ -521,13 +427,9 @@ export function initSocketServer(io) {
       };
 
       emitToUser(sess.userA, 'chat:message', payload);
-      if (!sess.isDemo) {
-        emitToUser(sess.userB, 'chat:message', payload);
-      }
+      emitToUser(sess.userB, 'chat:message', payload);
 
-      // Chat-to-Earn for Female Verified Users
       for (const uid of [sess.userA, sess.userB]) {
-        if (uid.startsWith('demo-')) continue;
         const earn = creditFemaleEarnings(
           uid,
           sessionId,
@@ -538,11 +440,9 @@ export function initSocketServer(io) {
         if (earn) emitToUser(uid, 'earnings:credited', earn);
       }
 
-      // TrueLove engagement bonus after 4 messages combined
       if (sess.mode === 'truelove' && !sess.trueloveBonusGiven && sess.msgA + sess.msgB >= 4) {
         sess.trueloveBonusGiven = true;
         for (const uid of [sess.userA, sess.userB]) {
-          if (uid.startsWith('demo-')) continue;
           const bonus = creditFemaleEarnings(
             uid,
             sessionId,
@@ -554,15 +454,10 @@ export function initSocketServer(io) {
         }
       }
 
-      // "Not strangers anymore?" Friend offer after both send 10 messages (and clean chat)
-      if (!sess.isDemo && !sess.friendOffered && !sess.hadFlag && sess.msgA >= 10 && sess.msgB >= 10) {
+      if (!sess.friendOffered && !sess.hadFlag && sess.msgA >= 10 && sess.msgB >= 10) {
         sess.friendOffered = true;
         emitToUser(sess.userA, 'friend:offer', { sessionId });
         emitToUser(sess.userB, 'friend:offer', { sessionId });
-      }
-
-      if (sess.isDemo) {
-        scheduleDemoBotReply(sess, userId, result.filteredText);
       }
     });
 
@@ -571,6 +466,12 @@ export function initSocketServer(io) {
       const sess = activeSessions.get(sessionId);
       if (!userId || !sess || !audioUrl) return;
       if (sess.userA !== userId && sess.userB !== userId) return;
+
+      const sender = toPlain(db.prepare('SELECT is_verified FROM users WHERE id = ?').get(userId));
+      if (!sender?.is_verified) {
+        socket.emit('verification:required', { message: VERIFICATION_REQUIRED_MSG });
+        return;
+      }
 
       const msgId = uuidv4();
       const now = new Date().toISOString();
@@ -605,13 +506,9 @@ export function initSocketServer(io) {
       };
 
       emitToUser(sess.userA, 'chat:message', payload);
-      if (!sess.isDemo) {
-        emitToUser(sess.userB, 'chat:message', payload);
-      }
+      emitToUser(sess.userB, 'chat:message', payload);
 
-      // Chat-to-Earn Voice Message Reward for Female Verified Users
       for (const uid of [sess.userA, sess.userB]) {
-        if (uid.startsWith('demo-')) continue;
         const earn = creditFemaleEarnings(
           uid,
           sessionId,
@@ -621,16 +518,12 @@ export function initSocketServer(io) {
         );
         if (earn) emitToUser(uid, 'earnings:credited', earn);
       }
-
-      if (sess.isDemo) {
-        scheduleDemoBotReply(sess, userId, 'voice message');
-      }
     });
 
     socket.on('chat:typing', ({ sessionId, isTyping } = {}) => {
       const userId = socketUsers.get(socket.id);
       const sess = activeSessions.get(sessionId);
-      if (!userId || !sess || sess.isDemo) return;
+      if (!userId || !sess) return;
       const peerId = sess.userA === userId ? sess.userB : sess.userA;
       emitToUser(peerId, 'chat:typing', { sessionId, isTyping: Boolean(isTyping) });
     });
@@ -641,12 +534,14 @@ export function initSocketServer(io) {
       if (!userId || !sess) return;
       const now = new Date().toISOString();
       if (messageId) {
-        db.prepare(`UPDATE messages SET seen_at = ? WHERE id = ? AND session_id = ?`).run(now, messageId, sessionId);
+        db.prepare(`UPDATE messages SET seen_at = ? WHERE id = ? AND session_id = ?`).run(
+          now,
+          messageId,
+          sessionId
+        );
       }
-      if (!sess.isDemo) {
-        const peerId = sess.userA === userId ? sess.userB : sess.userA;
-        emitToUser(peerId, 'chat:seen', { sessionId, messageId, seenAt: now });
-      }
+      const peerId = sess.userA === userId ? sess.userB : sess.userA;
+      emitToUser(peerId, 'chat:seen', { sessionId, messageId, seenAt: now });
     });
 
     socket.on('chat:react', ({ sessionId, messageId, emoji } = {}) => {
@@ -654,7 +549,9 @@ export function initSocketServer(io) {
       const sess = activeSessions.get(sessionId);
       if (!userId || !sess || !messageId || !emoji) return;
 
-      const msg = toPlain(db.prepare(`SELECT reactions_json FROM messages WHERE id = ? AND session_id = ?`).get(messageId, sessionId));
+      const msg = toPlain(
+        db.prepare(`SELECT reactions_json FROM messages WHERE id = ? AND session_id = ?`).get(messageId, sessionId)
+      );
       if (!msg) return;
 
       let reactions = {};
@@ -671,9 +568,7 @@ export function initSocketServer(io) {
 
       db.prepare(`UPDATE messages SET reactions_json = ? WHERE id = ?`).run(JSON.stringify(reactions), messageId);
       emitToUser(sess.userA, 'chat:reaction', { sessionId, messageId, reactions });
-      if (!sess.isDemo) {
-        emitToUser(sess.userB, 'chat:reaction', { sessionId, messageId, reactions });
-      }
+      emitToUser(sess.userB, 'chat:reaction', { sessionId, messageId, reactions });
     });
 
     socket.on('chat:next', ({ sessionId } = {}) => {
@@ -694,29 +589,10 @@ export function initSocketServer(io) {
       }
     });
 
-    // Friends ("Not strangers anymore?")
     socket.on('friend:respond', ({ sessionId, accept } = {}) => {
       const userId = socketUsers.get(socket.id);
       const sess = activeSessions.get(sessionId);
       if (!userId || !sess) return;
-
-      if (sess.isDemo) {
-        if (accept) {
-          const friendCode = 'FR-' + crypto.randomBytes(3).toString('hex').toUpperCase();
-          const now = new Date().toISOString();
-          db.prepare(
-            `INSERT OR IGNORE INTO friendships (id, friend_code, user_a_id, user_b_id, created_at, last_chatted_at)
-             VALUES (?, ?, ?, ?, ?, ?)`
-          ).run(uuidv4(), friendCode, userId, sess.demoBotId, now, now);
-          emitToUser(userId, 'friend:accepted', {
-            sessionId,
-            friendCode,
-            defaultName: 'Nadia (Demo)',
-            online: true,
-          });
-        }
-        return;
-      }
 
       if (sess.userA === userId) sess.friendVoteA = Boolean(accept);
       else if (sess.userB === userId) sess.friendVoteB = Boolean(accept);
@@ -724,11 +600,10 @@ export function initSocketServer(io) {
       if (sess.friendVoteA === true && sess.friendVoteB === true) {
         const pair = [sess.userA, sess.userB].sort();
         const existing = toPlain(
-          db
-            .prepare(`SELECT * FROM friendships WHERE user_a_id = ? AND user_b_id = ?`)
-            .get(pair[0], pair[1])
+          db.prepare(`SELECT * FROM friendships WHERE user_a_id = ? AND user_b_id = ?`).get(pair[0], pair[1])
         );
-        const friendCode = existing?.friend_code || 'FR-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+        const friendCode =
+          existing?.friend_code || 'FR-' + crypto.randomBytes(3).toString('hex').toUpperCase();
         const now = new Date().toISOString();
         if (!existing) {
           db.prepare(
@@ -747,18 +622,6 @@ export function initSocketServer(io) {
       const row = toPlain(db.prepare(`SELECT * FROM friendships WHERE friend_code = ?`).get(friendCode));
       if (!row) return;
       const targetUserId = row.user_a_id === userId ? row.user_b_id : row.user_a_id;
-
-      if (targetUserId.startsWith('demo-')) {
-        const oldSessionId = userSessionMap.get(userId);
-        if (oldSessionId) endSession(oldSessionId, userId, 'friend_chat');
-        startSessionBetween(userId, targetUserId, {
-          mode: 'friend',
-          region: 'worldwide',
-          isDemo: true,
-          demoBotId: targetUserId,
-        });
-        return;
-      }
 
       if (!userSockets.has(targetUserId)) {
         socket.emit('friend:invite_status', { friendCode, status: 'offline' });
@@ -806,7 +669,6 @@ export function initSocketServer(io) {
       });
     });
 
-    // Report & Block
     socket.on('report:submit', ({ sessionId, reason } = {}) => {
       const userId = socketUsers.get(socket.id);
       const sess = activeSessions.get(sessionId);
@@ -828,7 +690,6 @@ export function initSocketServer(io) {
          VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`
       ).run(uuidv4(), sessionId, userId, reportedId, reason || 'Other', JSON.stringify(lastMsgs), now.toISOString());
 
-      // Also block for 30 days & remove friendship if any
       const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
       db.prepare(
         `INSERT INTO blocks (id, blocker_id, blocked_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`
@@ -838,7 +699,7 @@ export function initSocketServer(io) {
         `DELETE FROM friendships WHERE (user_a_id = ? AND user_b_id = ?) OR (user_a_id = ? AND user_b_id = ?)`
       ).run(userId, reportedId, reportedId, userId);
 
-      if (!reportedId.startsWith('demo-') && reason !== 'False') {
+      if (reason !== 'False') {
         applyStrike(reportedId, 1, `Reported for ${reason}`);
       }
 
@@ -865,13 +726,19 @@ export function initSocketServer(io) {
       endSession(sessionId, userId, 'blocked');
     });
 
-    // WebRTC Voice & Video Call Signaling
+    // Real WebRTC Voice & Video Call Signaling (Locked behind Verification)
     socket.on('call:initiate', ({ sessionId, callType = 'voice' } = {}) => {
       const userId = socketUsers.get(socket.id);
       const sess = activeSessions.get(sessionId);
       if (!userId || !sess) return;
-      const calleeId = sess.userA === userId ? sess.userB : sess.userA;
 
+      const caller = toPlain(db.prepare('SELECT is_verified FROM users WHERE id = ?').get(userId));
+      if (!caller?.is_verified) {
+        socket.emit('verification:required', { message: VERIFICATION_REQUIRED_MSG });
+        return;
+      }
+
+      const calleeId = sess.userA === userId ? sess.userB : sess.userA;
       const callId = uuidv4();
       const now = new Date().toISOString();
       db.prepare(
@@ -890,20 +757,7 @@ export function initSocketServer(io) {
       };
       activeCalls.set(callId, callObj);
 
-      socket.emit('call:outgoing', { callId, sessionId, callType, isDemo: sess.isDemo });
-
-      if (sess.isDemo) {
-        // Demo stranger accepts after 1.4s so single-browser testing works smoothly
-        setTimeout(() => {
-          const c = activeCalls.get(callId);
-          if (!c) return;
-          c.answeredAt = new Date().toISOString();
-          db.prepare(`UPDATE calls SET status = 'active', answered_at = ? WHERE id = ?`).run(c.answeredAt, callId);
-          emitToUser(userId, 'call:accepted', { callId, sessionId, callType, isDemo: true });
-        }, 1400);
-        return;
-      }
-
+      socket.emit('call:outgoing', { callId, sessionId, callType });
       emitToUser(calleeId, 'call:incoming', {
         callId,
         sessionId,
@@ -922,13 +776,11 @@ export function initSocketServer(io) {
         callId,
         sessionId: call.sessionId,
         callType: call.callType,
-        isDemo: false,
       });
       emitToUser(call.calleeId, 'call:accepted', {
         callId,
         sessionId: call.sessionId,
         callType: call.callType,
-        isDemo: false,
       });
     });
 
@@ -992,7 +844,6 @@ export function initSocketServer(io) {
             notifyFriendsPresence(userId, false);
             const activeSessionId = userSessionMap.get(userId);
             if (activeSessionId) {
-              // Give a short 6s grace window for refresh/reconnect before closing session
               setTimeout(() => {
                 if (!userSockets.has(userId) && userSessionMap.get(userId) === activeSessionId) {
                   endSession(activeSessionId, userId, 'disconnected');

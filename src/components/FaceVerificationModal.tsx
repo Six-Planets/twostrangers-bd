@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, CheckCircle2, Loader2, ShieldCheck, Upload, X, Sparkles } from 'lucide-react';
+import { Camera, CheckCircle2, Loader2, ShieldCheck, Upload, X } from 'lucide-react';
 import { analyzeFaceFromElement, loadFaceModels, type FaceAnalysisResult } from '../lib/faceVerification';
 import { useApp } from '../context/AppContext';
 import { apiUrl } from '../lib/api';
@@ -17,7 +17,6 @@ export const FaceVerificationModal: React.FC = () => {
   const [analysis, setAnalysis] = useState<FaceAnalysisResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [fallbackGender, setFallbackGender] = useState<'female' | 'male'>('female');
 
   const challenges = [
     'Look straight into the oval frame',
@@ -52,7 +51,7 @@ export const FaceVerificationModal: React.FC = () => {
 
         if (!navigator.mediaDevices?.getUserMedia) {
           setStep('no_camera');
-          setStatusMsg('Camera API unavailable. Upload a selfie or run instant verification.');
+          setStatusMsg('Camera API unavailable. Upload a clear front-facing selfie for real ML face verification.');
           return;
         }
 
@@ -66,7 +65,7 @@ export const FaceVerificationModal: React.FC = () => {
         }
         streamRef.current = stream;
         setStep('camera_ready');
-        setStatusMsg('Center your face inside the oval and tap Start Scan.');
+        setStatusMsg('Center your face inside the oval and tap Start Live Face Scan.');
         setTimeout(() => {
           if (videoRef.current) {
             videoRef.current.srcObject = stream;
@@ -76,7 +75,7 @@ export const FaceVerificationModal: React.FC = () => {
       } catch {
         if (!cancelled) {
           setStep('no_camera');
-          setStatusMsg('No webcam detected. You can upload a clear selfie for ML face detection or verify in demo mode.');
+          setStatusMsg('No webcam detected. Upload a clear front-facing selfie photo to run real ML face & gender verification.');
         }
       }
     })();
@@ -89,7 +88,7 @@ export const FaceVerificationModal: React.FC = () => {
 
   const submitVerification = async (
     result: FaceAnalysisResult,
-    method: 'live_camera' | 'selfie_upload' | 'demo',
+    method: 'live_camera' | 'selfie_upload',
     selfieDataUrl?: string
   ) => {
     setSubmitting(true);
@@ -117,7 +116,7 @@ export const FaceVerificationModal: React.FC = () => {
       setStatusMsg(
         data.welcomeBonusBdt > 0
           ? `Verified as Female! +৳${data.welcomeBonusBdt} Welcome Bonus credited to Chat-to-Earn!`
-          : 'Face Verification complete! TrueLove Mode unlocked.'
+          : 'Face Verification complete! Calls, voice notes & TrueLove Mode unlocked.'
       );
       stopCamera();
     } catch (err) {
@@ -179,6 +178,7 @@ export const FaceVerificationModal: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     setError(null);
+    setSubmitting(true);
     setStatusMsg('Analyzing uploaded selfie with face-api ML...');
 
     const reader = new FileReader();
@@ -189,12 +189,14 @@ export const FaceVerificationModal: React.FC = () => {
         try {
           const res = await analyzeFaceFromElement(img);
           if (!res) {
+            setSubmitting(false);
             setError('No clear face detected in the uploaded image. Please choose a front-facing photo.');
             return;
           }
           setAnalysis(res);
           await submitVerification(res, 'selfie_upload', dataUrl);
         } catch {
+          setSubmitting(false);
           setError('Face analysis failed on this image.');
         }
       };
@@ -203,25 +205,11 @@ export const FaceVerificationModal: React.FC = () => {
     reader.readAsDataURL(file);
   };
 
-  const handleDemoVerify = async () => {
-    const demoResult: FaceAnalysisResult = {
-      detected: true,
-      gender: fallbackGender,
-      genderProbability: 0.96,
-      age: fallbackGender === 'female' ? 23 : 25,
-      yawRatio: 0.02,
-      smileScore: 0.88,
-      descriptor: Array.from({ length: 16 }, (_, i) => Number(((i + 1) * 0.05).toFixed(2))),
-    };
-    setAnalysis(demoResult);
-    await submitVerification(demoResult, 'demo');
-  };
-
   if (!faceModalOpen) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-4"
       onClick={() => setFaceModalOpen(false)}
     >
       <div
@@ -242,7 +230,6 @@ export const FaceVerificationModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Camera / Biometric Oval Frame */}
         {step !== 'complete' && step !== 'no_camera' && (
           <div className="relative mx-auto mb-4 h-64 w-64 overflow-hidden rounded-full border-4 border-emerald-400/60 bg-black/60 shadow-inner">
             <video
@@ -264,7 +251,6 @@ export const FaceVerificationModal: React.FC = () => {
           </div>
         )}
 
-        {/* Result summary */}
         {step === 'complete' && analysis && (
           <div className="my-4 rounded-2xl p-4 text-center ts-surface">
             <CheckCircle2 className="mx-auto mb-2 h-11 w-11 text-emerald-400" />
@@ -317,7 +303,6 @@ export const FaceVerificationModal: React.FC = () => {
           </div>
         )}
 
-        {/* Controls */}
         {step === 'camera_ready' && (
           <div className="space-y-2.5">
             <button
@@ -340,41 +325,16 @@ export const FaceVerificationModal: React.FC = () => {
         {step === 'no_camera' && (
           <div className="space-y-3">
             <label className="w-full inline-flex items-center justify-center gap-2 rounded-2xl py-3 text-sm font-extrabold ts-btn-primary cursor-pointer">
-              <Upload className="h-4 w-4" />
-              Upload Selfie for ML Detection
-              <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
-            </label>
-
-            <div className="rounded-2xl p-3.5 ts-surface">
-              <div className="mb-2 text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
-                No camera attached? Quick Test Verification (Localhost):
-              </div>
-              <div className="mb-2.5 flex gap-2">
-                {(['female', 'male'] as const).map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() => setFallbackGender(g)}
-                    className={`flex-1 rounded-xl py-2 text-xs font-bold capitalize border cursor-pointer ${
-                      fallbackGender === g
-                        ? 'border-emerald-400 bg-emerald-500/15 text-emerald-300'
-                        : 'border-white/10'
-                    }`}
-                  >
-                    {g}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={handleDemoVerify}
+              {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+              {submitting ? 'Analyzing Face...' : 'Upload Selfie for Face Verification'}
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handlePhotoUpload}
                 disabled={submitting}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold bg-white/10 hover:bg-white/15 cursor-pointer"
-              >
-                <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-                {submitting ? 'Verifying...' : `Complete ${fallbackGender} Verification`}
-              </button>
-            </div>
+                className="hidden"
+              />
+            </label>
           </div>
         )}
 

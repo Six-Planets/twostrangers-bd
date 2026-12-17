@@ -33,7 +33,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({ open, onClose, onSubmi
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
       onClick={onClose}
     >
       <div className="w-full max-w-md rounded-3xl p-6 ts-card" onClick={(e) => e.stopPropagation()}>

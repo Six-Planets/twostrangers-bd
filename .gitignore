@@ -7,3 +7,6 @@ assets-raw
 .env
 .env.local
 *.log
+
+.vercel
+.env*
