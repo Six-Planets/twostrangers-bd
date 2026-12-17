@@ -127,27 +127,18 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({ onSendVoice, disab
 
   if (recording) {
     return (
-      <div className="flex items-center gap-2 rounded-full border border-red-400/40 bg-red-500/10 px-3 py-1.5">
-        <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
-        <span className="text-xs font-mono font-bold text-red-300">
+      <div className="flex items-center gap-1.5 rounded-full border border-red-400/40 bg-red-500/10 px-2 py-1 shrink-0">
+        <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse shrink-0" />
+        <span className="text-[11px] font-mono font-bold text-red-300">
           0:{String(elapsedSec).padStart(2, '0')}
         </span>
-        <div className="hidden sm:flex items-center gap-0.5 h-4">
-          {bars.map((h, i) => (
-            <span
-              key={i}
-              className="w-0.5 rounded-full bg-emerald-400/80 transition-all"
-              style={{ height: `${Math.max(20, h)}%` }}
-            />
-          ))}
-        </div>
         <button
           type="button"
           onClick={cancelRecording}
           className="rounded-full p-1 text-red-300 hover:bg-red-500/20 cursor-pointer"
           title="Cancel voice note"
         >
-          <Trash2 className="h-4 w-4" />
+          <Trash2 className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
@@ -162,7 +153,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({ onSendVoice, disab
   }
 
   return (
-    <div className="relative flex items-center">
+    <div className="relative flex items-center shrink-0">
       {error && (
         <div className="absolute bottom-11 right-0 whitespace-nowrap rounded-lg bg-red-950 px-2.5 py-1 text-[11px] text-red-200 border border-red-400/30">
           {error}
@@ -173,7 +164,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({ onSendVoice, disab
         onClick={startRecording}
         disabled={disabled || uploading}
         title="Record voice message"
-        className="inline-flex h-10 w-10 items-center justify-center rounded-full ts-surface transition hover:opacity-85 disabled:opacity-40 cursor-pointer"
+        className="inline-flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/10 disabled:opacity-40 cursor-pointer"
       >
         {uploading ? (
           <Loader2 className="h-4 w-4 animate-spin" style={{ color: 'var(--accent)' }} />

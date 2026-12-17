@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { getSocket } from '../lib/socket';
+import { apiUrl } from '../lib/api';
 import {
   countryFlag,
   countryName,
@@ -80,10 +81,10 @@ const MessageRow = memo<MessageRowProps>(
     return (
       <div className="space-y-1">
         <div className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}>
-          <div className="group relative max-w-[78%]">
+          <div className="group relative max-w-[80%]">
             <div
               onClick={() => onToggleReact(msg.id)}
-              className="cursor-pointer rounded-[20px] px-3.5 py-2 text-sm leading-relaxed shadow-xs"
+              className="cursor-pointer rounded-[20px] px-3.5 py-2 text-[14px] leading-snug shadow-xs"
               style={{
                 backgroundColor: isSelf ? 'var(--bubble-self-bg)' : 'var(--bubble-peer-bg)',
                 color: isSelf ? 'var(--bubble-self-text)' : 'var(--bubble-peer-text)',
@@ -187,6 +188,7 @@ export const HomePage: React.FC = () => {
   const [strikeAlert, setStrikeAlert] = useState<{ count: number; reason: string } | null>(null);
   const [peerTyping, setPeerTyping] = useState(false);
   const [chatEndedReason, setChatEndedReason] = useState<string | null>(null);
+  const [reconnectedNotice, setReconnectedNotice] = useState(false);
 
   const [nextConfirm, setNextConfirm] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -200,15 +202,33 @@ export const HomePage: React.FC = () => {
   const [reactTargetId, setReactTargetId] = useState<string | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
 
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   sessionIdRef.current = sessionId;
 
   const isVerified = Boolean(user?.isVerified);
 
+  const safetyTipText = useMemo(() => {
+    const hour = new Date().getHours();
+    if (hour >= 22 || hour < 6) {
+      return 'Late night tip: never share your phone number or home address, and never agree to meet a stranger alone.';
+    }
+    return 'Safety tip: never share your phone number, social media or home address, and never agree to meet a stranger alone.';
+  }, []);
+
+  // Warm up backend immediately while user is on landing screen
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    fetch(apiUrl('/api/health')).catch(() => {});
+  }, []);
+
+  // Smooth 60fps direct scroll without layout thrashing
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
   }, [messages.length, peerTyping, friendOfferVisible, chatEndedReason]);
 
   useEffect(() => {
@@ -221,6 +241,12 @@ export const HomePage: React.FC = () => {
     const onQueueError = ({ message }: { message: string }) => {
       setClientWarning(message);
       setStage('rules');
+    };
+
+    const onReconnect = () => {
+      if (sessionIdRef.current) {
+        setReconnectedNotice(true);
+      }
     };
 
     const onMatched = (payload: {
@@ -236,6 +262,7 @@ export const HomePage: React.FC = () => {
       setCompatibility(payload.compatibility || null);
       setMessages([]);
       setChatEndedReason(null);
+      setReconnectedNotice(false);
       setFriendOfferVisible(false);
       setFriendOfferSent(false);
       setFriendAddedToast(null);
@@ -384,6 +411,7 @@ export const HomePage: React.FC = () => {
 
     socket.on('queue:waiting', onWaiting);
     socket.on('queue:error', onQueueError);
+    socket.io.on('reconnect', onReconnect);
     socket.on('chat:matched', onMatched);
     socket.on('chat:message', onMessage);
     socket.on('chat:blocked', onBlocked);
@@ -403,6 +431,7 @@ export const HomePage: React.FC = () => {
     return () => {
       socket.off('queue:waiting', onWaiting);
       socket.off('queue:error', onQueueError);
+      socket.io.off('reconnect', onReconnect);
       socket.off('chat:matched', onMatched);
       socket.off('chat:message', onMessage);
       socket.off('chat:blocked', onBlocked);
@@ -576,9 +605,9 @@ export const HomePage: React.FC = () => {
     .reverse()
     .find((m) => m.senderId === deviceId && m.seenAt)?.id;
 
-  const peerLabel =
-    peer?.displayName ||
-    (mode === 'truelove' ? 'Verified Match' : 'Chatting with a stranger');
+  const peerLabel = chatEndedReason
+    ? 'Stranger left'
+    : peer?.displayName || (mode === 'truelove' ? 'Verified Match' : 'Chatting with a stranger');
 
   if (ban?.banned) {
     return (
@@ -629,9 +658,9 @@ export const HomePage: React.FC = () => {
 
       {/* STAGE 1: LANDING CARD (100% identical to twostrangers.bd + HD 3D icon) */}
       {stage === 'landing' && (
-        <main className="flex-1 flex flex-col items-center justify-between px-4 pt-14 pb-6">
+        <main className="flex-1 flex flex-col items-center justify-between px-4 pt-14 pb-5">
           <div className="flex-1 flex items-center justify-center w-full">
-            <div className="w-full max-w-[440px] rounded-[26px] p-7 sm:p-9 ts-card">
+            <div className="w-full max-w-[440px] rounded-[26px] p-6 sm:p-9 ts-card">
               <div className="flex flex-col items-start">
                 <Logo size={46} hero />
                 <div
@@ -641,7 +670,7 @@ export const HomePage: React.FC = () => {
                   Two Strangers
                 </div>
 
-                <h1 className="mt-4 text-[34px] sm:text-[38px] font-extrabold leading-[1.08] tracking-[-0.03em]">
+                <h1 className="mt-3.5 text-[32px] sm:text-[38px] font-extrabold leading-[1.08] tracking-[-0.03em]">
                   Talk to one random stranger.
                 </h1>
 
@@ -649,7 +678,7 @@ export const HomePage: React.FC = () => {
                   Text only. No signup.
                 </p>
 
-                <div className="mt-4 flex items-center gap-2 text-sm">
+                <div className="mt-3.5 flex items-center gap-2 text-sm">
                   <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
                   <span className="font-extrabold">{onlineCount.toLocaleString()}</span>
                   <span style={{ color: 'var(--text-secondary)' }}>strangers online now</span>
@@ -710,7 +739,7 @@ export const HomePage: React.FC = () => {
           </div>
 
           <footer
-            className="mt-6 flex items-center gap-2 text-xs underline-offset-4"
+            className="mt-5 flex items-center gap-2 text-xs underline-offset-4"
             style={{ color: 'var(--text-muted)' }}
           >
             <Link to="/help" className="hover:underline">Help</Link>
@@ -726,7 +755,7 @@ export const HomePage: React.FC = () => {
 
       {/* STAGE 2: BEFORE YOU START (100% identical to twostrangers.bd) */}
       {stage === 'rules' && (
-        <main className="flex-1 flex flex-col items-center justify-center px-4 pt-16 pb-10">
+        <main className="flex-1 flex flex-col items-center justify-center px-4 pt-14 pb-8">
           <div className="w-full max-w-[460px]">
             <div className="mb-4 flex items-center gap-3">
               <button
@@ -835,7 +864,7 @@ export const HomePage: React.FC = () => {
         </main>
       )}
 
-      {/* STAGE 3: REAL MATCHMAKING SEARCHING SCREEN (Zero Demo) */}
+      {/* STAGE 3: SEARCHING SCREEN */}
       {stage === 'searching' && (
         <main className="flex-1 flex flex-col items-center justify-center px-4">
           <div className="w-full max-w-md rounded-3xl p-8 text-center ts-card">
@@ -874,384 +903,409 @@ export const HomePage: React.FC = () => {
         </main>
       )}
 
-      {/* STAGE 4: LIVE CHAT PAGE (100% twostrangers.bd + Menu Bar Sidebar + Locked Calls/Voice Msg) */}
+      {/* STAGE 4: LIVE CHAT PAGE (Full-bleed dot-grid + Floating Header Pill + Floating Bottom Dock) */}
       {stage === 'chat' && (
         <div
-          className="mx-auto flex h-[100dvh] w-full max-w-2xl flex-col px-2 sm:px-4 py-2 sm:py-3"
+          className="mx-auto flex h-[100dvh] w-full max-w-[680px] flex-col"
           style={{ overscrollBehavior: 'contain' }}
         >
-          <div className="flex flex-1 flex-col overflow-hidden rounded-[26px] ts-card">
-            {/* Chat Header */}
-            <div
-              className="relative flex items-center justify-between border-b px-3 sm:px-4 py-3"
-              style={{ borderColor: 'var(--border-subtle)' }}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                {/* Menu Bar button: ONLY opens sidebar when pressed */}
-                <button
-                  type="button"
-                  onClick={() => setSidebarOpen(true)}
-                  aria-label="Open menu sidebar"
-                  title="Perks & Menu"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full ts-surface transition hover:opacity-85 cursor-pointer"
-                >
-                  <Menu className="h-4 w-4" style={{ color: 'var(--text-primary)' }} />
-                </button>
+          {/* Floating Header Pill */}
+          <div className="relative mx-2.5 sm:mx-4 mt-2.5 sm:mt-3 flex items-center justify-between gap-2 rounded-[22px] px-2.5 sm:px-3.5 py-2.5 ts-card shrink-0">
+            <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+              {/* Menu Bar button: ONLY opens sidebar when pressed */}
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Open menu sidebar"
+                title="Perks & Menu"
+                className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full ts-surface transition hover:opacity-85 cursor-pointer"
+              >
+                <Menu className="h-4 w-4" style={{ color: 'var(--text-primary)' }} />
+              </button>
 
-                <Logo size={32} />
+              <Logo size={34} />
 
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-extrabold">{peerLabel}</span>
-                    {peer?.isVerified && (
-                      <span
-                        title={`Verified ${peer.verifiedGender || 'User'}`}
-                        className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300"
-                      >
-                        <ShieldCheck className="h-3 w-3" />
-                      </span>
-                    )}
-                    {mode === 'truelove' && compatibility && (
-                      <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-300">
-                        {compatibility.score}%
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    className="flex items-center gap-1.5 text-[11px]"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                    <span>
-                      <strong>{onlineCount.toLocaleString()}</strong> online
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[14px] sm:text-[15px] font-extrabold tracking-tight">
+                    {peerLabel}
+                  </span>
+                  {peer?.isVerified && !chatEndedReason && (
+                    <span
+                      title={`Verified ${peer.verifiedGender || 'User'}`}
+                      className="inline-flex shrink-0 items-center rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300"
+                    >
+                      <ShieldCheck className="h-3 w-3" />
                     </span>
+                  )}
+                  {mode === 'truelove' && compatibility && !chatEndedReason && (
+                    <span className="shrink-0 rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-bold text-rose-300">
+                      {compatibility.score}%
+                    </span>
+                  )}
+                </div>
+                <div
+                  className="flex items-center gap-1.5 text-[11px] sm:text-xs leading-tight"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                  <span className="truncate">
+                    <strong>{onlineCount.toLocaleString()}</strong> online
                     {peer?.country && peer.country !== (user?.country || 'BD') && (
                       <span>
-                        · {countryFlag(peer.country)} From {countryName(peer.country)}
+                        {' '}· {countryFlag(peer.country)} From {countryName(peer.country)}
                       </span>
                     )}
-                  </div>
+                  </span>
                 </div>
-              </div>
-
-              {/* Voice Call & Video Call (Locked when unverified) + 3-dot menu */}
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={Boolean(chatEndedReason)}
-                  onClick={() => handleCallTrigger('voice')}
-                  title={isVerified ? 'Audio Call' : 'Audio Call (Verification required)'}
-                  className="relative flex h-9 w-9 items-center justify-center rounded-full ts-surface transition hover:opacity-85 disabled:opacity-40 cursor-pointer"
-                >
-                  <Phone
-                    className="h-4 w-4"
-                    style={{ color: isVerified ? 'var(--accent)' : 'var(--text-muted)' }}
-                  />
-                  {!isVerified && (
-                    <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-neutral-900 border border-white/15">
-                      <Lock className="h-2.5 w-2.5 text-amber-300" />
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={Boolean(chatEndedReason)}
-                  onClick={() => handleCallTrigger('video')}
-                  title={isVerified ? 'Video Call' : 'Video Call (Verification required)'}
-                  className="relative flex h-9 w-9 items-center justify-center rounded-full ts-surface transition hover:opacity-85 disabled:opacity-40 cursor-pointer"
-                >
-                  <Video
-                    className="h-4 w-4"
-                    style={{ color: isVerified ? 'var(--accent)' : 'var(--text-muted)' }}
-                  />
-                  {!isVerified && (
-                    <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-neutral-900 border border-white/15">
-                      <Lock className="h-2.5 w-2.5 text-amber-300" />
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setMenuOpen((o) => !o)}
-                  aria-label="Chat menu"
-                  className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-white/10 cursor-pointer"
-                >
-                  <MoreVertical className="h-4 w-4" style={{ color: 'var(--text-secondary)' }} />
-                </button>
-
-                {menuOpen && (
-                  <div
-                    className="absolute right-3 top-14 z-30 w-52 rounded-2xl p-1.5 ts-card"
-                    onMouseLeave={() => setMenuOpen(false)}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        setReportOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-red-400 hover:bg-red-500/10 cursor-pointer"
-                    >
-                      <Flag className="h-4 w-4" />
-                      Report stranger
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleBlock}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-white/10 cursor-pointer"
-                    >
-                      <Ban className="h-4 w-4" />
-                      Block for 30 days
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const next = !soundOn;
-                        setSoundOn(next);
-                        setSoundEnabled(next);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-white/10 cursor-pointer"
-                    >
-                      {soundOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-                      Sound: {soundOn ? 'On' : 'Off'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        toggleTheme();
-                        setMenuOpen(false);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-white/10 cursor-pointer"
-                    >
-                      Theme: {theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleLeaveChat}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-white/10 cursor-pointer"
-                    >
-                      <LogOut className="h-4 w-4" />
-                      End chat
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
 
-            {/* Messages Scroll Area */}
-            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-2.5">
-              <div className="py-1 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                {mode === 'truelove'
-                  ? 'TrueLove Verified Match — say hi and break the ice!'
-                  : 'You are now chatting with a stranger. Say hi!'}
-              </div>
-
-              {mode === 'truelove' && compatibility && (
-                <div className="mx-auto max-w-md rounded-2xl border border-rose-400/30 bg-rose-500/10 p-3.5 text-xs">
-                  <div className="flex items-center justify-between font-extrabold text-rose-300">
-                    <span>
-                      {peer?.displayName || 'Verified Match'} · {peer?.estimatedAge || '18+'} ·{' '}
-                      {peer?.verifiedGender === 'female' ? 'Female' : 'Male'}
-                    </span>
-                    <span>{compatibility.score}% Compatible</span>
-                  </div>
-                  {peer?.bio && (
-                    <p className="mt-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                      {peer.bio}
-                    </p>
-                  )}
-                  {compatibility.sharedInterests.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {compatibility.sharedInterests.map((tag) => (
-                        <span
-                          key={tag}
-                          className="rounded-full bg-rose-400/20 px-2 py-0.5 text-[10px] font-bold text-rose-200"
-                        >
-                          {tag}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {messages.length === 0 && (
-                    <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      {compatibility.icebreakers.slice(0, 2).map((q) => (
-                        <button
-                          key={q}
-                          type="button"
-                          onClick={() => handleSendText(q)}
-                          className="rounded-xl bg-white/10 px-2.5 py-1 text-[11px] hover:bg-white/15 cursor-pointer text-left"
-                        >
-                          “{q}”
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {messages.map((msg) => (
-                <MessageRow
-                  key={msg.id}
-                  msg={msg}
-                  isSelf={msg.senderId === deviceId}
-                  isLastSeen={msg.id === lastSentSelfMsgId}
-                  reactTargetId={reactTargetId}
-                  onToggleReact={onToggleReact}
-                  onPickEmoji={onPickEmoji}
+            {/* Voice Call & Video Call (Locked when unverified) + 3-dot menu */}
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={Boolean(chatEndedReason)}
+                onClick={() => handleCallTrigger('voice')}
+                title={isVerified ? 'Audio Call' : 'Audio Call (Verification required)'}
+                aria-label={isVerified ? 'Audio Call' : 'Audio Call (Verification required)'}
+                className="relative flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full ts-surface transition hover:opacity-85 disabled:opacity-40 cursor-pointer"
+              >
+                <Phone
+                  className="h-4 w-4"
+                  style={{ color: isVerified ? 'var(--accent)' : 'var(--text-muted)' }}
                 />
-              ))}
+                {!isVerified && (
+                  <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-neutral-900 border border-white/20">
+                    <Lock className="h-2 w-2 text-amber-300" />
+                  </span>
+                )}
+              </button>
 
-              {strikeAlert && (
-                <StrikeWarningCard strikeCount={strikeAlert.count} reason={strikeAlert.reason} />
-              )}
+              <button
+                type="button"
+                disabled={Boolean(chatEndedReason)}
+                onClick={() => handleCallTrigger('video')}
+                title={isVerified ? 'Video Call' : 'Video Call (Verification required)'}
+                aria-label={isVerified ? 'Video Call' : 'Video Call (Verification required)'}
+                className="relative flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full ts-surface transition hover:opacity-85 disabled:opacity-40 cursor-pointer"
+              >
+                <Video
+                  className="h-4 w-4"
+                  style={{ color: isVerified ? 'var(--accent)' : 'var(--text-muted)' }}
+                />
+                {!isVerified && (
+                  <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-neutral-900 border border-white/20">
+                    <Lock className="h-2 w-2 text-amber-300" />
+                  </span>
+                )}
+              </button>
 
-              {peerTyping && (
-                <div className="flex justify-start">
-                  <div
-                    className="rounded-full px-3.5 py-2 text-xs ts-surface"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    Stranger is typing...
-                  </div>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => setMenuOpen((o) => !o)}
+                aria-label="Chat menu"
+                className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full hover:bg-white/10 cursor-pointer"
+              >
+                <MoreVertical className="h-4 w-4" style={{ color: 'var(--text-secondary)' }} />
+              </button>
 
-              {friendOfferVisible && !friendOfferSent && (
-                <div className="mx-auto my-2 max-w-xs rounded-2xl p-4 text-center ts-surface">
-                  <div className="text-xs font-extrabold">👋 Not strangers anymore?</div>
-                  <div className="mt-3 flex justify-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFriendOfferSent(true);
-                        getSocket().emit('friend:respond', { sessionId, accept: true });
-                      }}
-                      className="rounded-full px-4 py-1.5 text-xs font-bold ts-btn-primary cursor-pointer"
-                    >
-                      Stay in touch
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFriendOfferVisible(false);
-                        getSocket().emit('friend:respond', { sessionId, accept: false });
-                      }}
-                      className="rounded-full px-4 py-1.5 text-xs font-bold ts-card cursor-pointer"
-                    >
-                      No thanks
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {friendOfferSent && !friendAddedToast && (
-                <div className="text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  Waiting to see if they want to stay in touch too...
-                </div>
-              )}
-
-              {friendAddedToast && (
+              {menuOpen && (
                 <div
-                  className="mx-auto max-w-xs rounded-2xl p-3 text-center text-xs font-bold"
-                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                  className="absolute right-2 top-13 z-30 w-52 rounded-2xl p-1.5 ts-card"
+                  onMouseLeave={() => setMenuOpen(false)}
                 >
-                  {friendAddedToast}
-                </div>
-              )}
-
-              {chatEndedReason && (
-                <div className="py-3 text-center space-y-2">
-                  <div className="text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>
-                    {chatEndedReason}
-                  </div>
                   <button
                     type="button"
-                    onClick={() => joinQueue(mode, genderFilter)}
-                    className="rounded-full px-5 py-2 text-xs font-extrabold ts-btn-primary cursor-pointer"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setReportOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-red-400 hover:bg-red-500/10 cursor-pointer"
                   >
-                    Find a new stranger
+                    <Flag className="h-4 w-4" />
+                    Report stranger
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBlock}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-white/10 cursor-pointer"
+                  >
+                    <Ban className="h-4 w-4" />
+                    Block for 30 days
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !soundOn;
+                      setSoundOn(next);
+                      setSoundEnabled(next);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-white/10 cursor-pointer"
+                  >
+                    {soundOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                    Sound: {soundOn ? 'On' : 'Off'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleTheme();
+                      setMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-white/10 cursor-pointer"
+                  >
+                    Theme: {theme === 'dark' ? 'Switch to Light' : 'Switch to Dark'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLeaveChat}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold hover:bg-white/10 cursor-pointer"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    End chat
                   </button>
                 </div>
               )}
+            </div>
+          </div>
 
-              <div ref={messagesEndRef} />
+          {/* Full-Bleed Dot-Grid Messages Scroll Area */}
+          <div
+            ref={scrollContainerRef}
+            className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-3"
+          >
+            <div className="text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+              {mode === 'truelove'
+                ? 'TrueLove Verified Match — say hi and break the ice!'
+                : 'You are now chatting with a stranger. Say hi!'}
             </div>
 
-            {clientWarning && (
-              <div className="mx-3 mb-2 rounded-xl px-3 py-2 text-xs font-semibold text-red-300 bg-red-500/15 border border-red-400/30">
-                {clientWarning}
+            {/* Exact Time-Aware Safety Tip Card (matches twostrangers.bd mobile) */}
+            <div className="mx-auto max-w-md rounded-2xl px-4 py-3 text-center text-xs leading-relaxed ts-tip-card">
+              {safetyTipText}
+            </div>
+
+            {mode === 'truelove' && compatibility && (
+              <div className="mx-auto max-w-md rounded-2xl border border-rose-400/30 bg-rose-500/10 p-3.5 text-xs">
+                <div className="flex items-center justify-between font-extrabold text-rose-300">
+                  <span>
+                    {peer?.displayName || 'Verified Match'} · {peer?.estimatedAge || '18+'} ·{' '}
+                    {peer?.verifiedGender === 'female' ? 'Female' : 'Male'}
+                  </span>
+                  <span>{compatibility.score}% Compatible</span>
+                </div>
+                {peer?.bio && (
+                  <p className="mt-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    {peer.bio}
+                  </p>
+                )}
+                {compatibility.sharedInterests.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {compatibility.sharedInterests.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-full bg-rose-400/20 px-2 py-0.5 text-[10px] font-bold text-rose-200"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {messages.length === 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {compatibility.icebreakers.slice(0, 2).map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => handleSendText(q)}
+                        className="rounded-xl bg-white/10 px-2.5 py-1 text-[11px] hover:bg-white/15 cursor-pointer text-left"
+                      >
+                        “{q}”
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Bottom Composer Bar */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSendText();
-              }}
-              className="flex items-center gap-2 border-t px-3 py-3"
-              style={{ borderColor: 'var(--border-subtle)' }}
+            {messages.map((msg) => (
+              <MessageRow
+                key={msg.id}
+                msg={msg}
+                isSelf={msg.senderId === deviceId}
+                isLastSeen={msg.id === lastSentSelfMsgId}
+                reactTargetId={reactTargetId}
+                onToggleReact={onToggleReact}
+                onPickEmoji={onPickEmoji}
+              />
+            ))}
+
+            {strikeAlert && (
+              <StrikeWarningCard strikeCount={strikeAlert.count} reason={strikeAlert.reason} />
+            )}
+
+            {peerTyping && (
+              <div className="flex justify-start">
+                <div
+                  className="rounded-full px-3.5 py-2 text-xs ts-surface"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  Stranger is typing...
+                </div>
+              </div>
+            )}
+
+            {friendOfferVisible && !friendOfferSent && (
+              <div className="mx-auto my-2 max-w-xs rounded-2xl p-4 text-center ts-card">
+                <div className="text-xs font-extrabold">👋 Not strangers anymore?</div>
+                <div className="mt-3 flex justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFriendOfferSent(true);
+                      getSocket().emit('friend:respond', { sessionId, accept: true });
+                    }}
+                    className="rounded-full px-4 py-1.5 text-xs font-bold ts-btn-primary cursor-pointer"
+                  >
+                    Stay in touch
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFriendOfferVisible(false);
+                      getSocket().emit('friend:respond', { sessionId, accept: false });
+                    }}
+                    className="rounded-full px-4 py-1.5 text-xs font-bold ts-surface cursor-pointer"
+                  >
+                    No thanks
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {friendOfferSent && !friendAddedToast && (
+              <div className="text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                Waiting to see if they want to stay in touch too...
+              </div>
+            )}
+
+            {friendAddedToast && (
+              <div
+                className="mx-auto max-w-xs rounded-2xl p-3 text-center text-xs font-bold"
+                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                {friendAddedToast}
+              </div>
+            )}
+
+            {reconnectedNotice && (
+              <div className="text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                Reconnected. Your chat is still here.
+              </div>
+            )}
+
+            {/* Exact Chat Over Card (matches twostrangers.bd mobile screenshot 3) */}
+            {chatEndedReason && (
+              <div className="py-2 space-y-3">
+                <div className="text-center text-xs font-semibold text-red-400">
+                  {chatEndedReason}
+                </div>
+                <div className="mx-auto w-full max-w-[340px] rounded-[22px] p-5 text-center ts-card">
+                  <div className="text-sm font-extrabold">Chat over. Talk to someone new?</div>
+                  <div className="mt-4 grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSessionId(null);
+                        setStage('landing');
+                      }}
+                      className="h-11 rounded-2xl text-xs font-extrabold ts-surface transition hover:opacity-85 cursor-pointer"
+                    >
+                      Home
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => joinQueue(mode, genderFilter)}
+                      className="h-11 rounded-2xl text-xs font-extrabold ts-btn-primary cursor-pointer"
+                    >
+                      New chat
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {clientWarning && (
+            <div className="mx-3 mb-2 rounded-xl px-3 py-2 text-xs font-semibold text-red-300 bg-red-500/15 border border-red-400/30">
+              {clientWarning}
+            </div>
+          )}
+
+          {/* Floating Bottom Composer Dock (matches twostrangers.bd mobile + Send button 100% visible!) */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSendText();
+            }}
+            className="mx-2.5 sm:mx-4 mb-2.5 sm:mb-3 flex items-center gap-1.5 sm:gap-2 rounded-[28px] p-1.5 ts-card shrink-0"
+          >
+            <button
+              type="button"
+              onClick={handleNextClick}
+              className={`h-11 shrink-0 rounded-full px-4 sm:px-5 text-sm font-extrabold cursor-pointer ${
+                nextConfirm ? 'bg-red-500 text-white' : 'ts-next-btn'
+              }`}
+              title="Press twice or Esc twice to match someone new"
             >
+              {chatEndedReason ? 'New' : nextConfirm ? 'Sure?' : 'Next'}
+            </button>
+
+            <input
+              value={inputText}
+              onChange={(e) => handleTypingChange(e.target.value)}
+              disabled={Boolean(chatEndedReason)}
+              placeholder="Type a message"
+              className="min-w-0 w-full flex-1 h-11 rounded-full px-3.5 text-[16px] sm:text-sm outline-none"
+              style={{
+                backgroundColor: 'var(--bg-surface-2)',
+                color: 'var(--text-primary)',
+              }}
+            />
+
+            <div className="h-6 w-px shrink-0 bg-white/15" />
+
+            {/* Voice Message Button (Locked when unverified) */}
+            {isVerified ? (
+              <VoiceRecorder
+                onSendVoice={handleSendVoice}
+                disabled={Boolean(chatEndedReason)}
+              />
+            ) : (
               <button
                 type="button"
-                onClick={handleNextClick}
-                className="h-10 shrink-0 rounded-full px-4 text-xs font-extrabold transition cursor-pointer"
-                style={{
-                  backgroundColor: nextConfirm ? 'var(--crimson)' : 'var(--bg-surface)',
-                  color: nextConfirm ? '#FFFFFF' : 'var(--text-primary)',
-                  border: '1px solid var(--border-strong)',
-                }}
-                title="Press twice or Esc twice to match someone new"
-              >
-                {chatEndedReason ? 'New' : nextConfirm ? 'Sure?' : 'Next'}
-              </button>
-
-              <input
-                value={inputText}
-                onChange={(e) => handleTypingChange(e.target.value)}
                 disabled={Boolean(chatEndedReason)}
-                placeholder="Type a message"
-                className="h-10 flex-1 rounded-full border px-4 text-sm outline-none"
-                style={{
-                  backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--accent)',
-                  color: 'var(--text-primary)',
-                }}
-              />
-
-              {/* Voice Message Button (Locked when unverified) */}
-              {isVerified ? (
-                <VoiceRecorder
-                  onSendVoice={handleSendVoice}
-                  disabled={Boolean(chatEndedReason)}
-                />
-              ) : (
-                <button
-                  type="button"
-                  disabled={Boolean(chatEndedReason)}
-                  onClick={() => setNeedVerificationOpen(true)}
-                  title="Voice message (Verification required)"
-                  className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full ts-surface transition hover:opacity-85 disabled:opacity-40 cursor-pointer"
-                >
-                  <Mic className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
-                  <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-neutral-900 border border-white/15">
-                    <Lock className="h-2.5 w-2.5 text-amber-300" />
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="submit"
-                disabled={!inputText.trim() || Boolean(chatEndedReason)}
-                aria-label="Send message"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full ts-btn-primary cursor-pointer"
+                onClick={() => setNeedVerificationOpen(true)}
+                title="Voice message (Verification required)"
+                aria-label="Voice message (Verification required)"
+                className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition hover:bg-white/10 disabled:opacity-40 cursor-pointer"
               >
-                <Send className="h-4 w-4" />
+                <Mic className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
+                <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-neutral-900 border border-white/20">
+                  <Lock className="h-2 w-2 text-amber-300" />
+                </span>
               </button>
-            </form>
-          </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={!inputText.trim() || Boolean(chatEndedReason)}
+              aria-label="Send message"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full ts-btn-primary cursor-pointer"
+            >
+              <Send className="h-4 w-4" />
+            </button>
+          </form>
         </div>
       )}
 
