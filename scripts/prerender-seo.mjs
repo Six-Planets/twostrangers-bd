@@ -153,10 +153,10 @@ for (const item of ROUTES) {
     `<meta name="twitter:description" content="${escapeAttr(item.description)}" />`
   );
 
-  // Replace fallback root content with page-specific pre-rendered semantic HTML
+  // Replace fallback <main> inside #root with page-specific pre-rendered semantic HTML
   html = html.replace(
-    /<div id="root">[\s\S]*?<\/div>\s*<script/,
-    `<div id="root"><main style="max-width:720px;margin:0 auto;padding:48px 20px;line-height:1.65;"><h1>${item.h1}</h1>${item.body}</main></div>\n    <script`
+    /<main[\s\S]*?<\/main>/,
+    `<main style="max-width:720px;margin:0 auto;padding:48px 20px;line-height:1.65;"><h1>${item.h1}</h1>${item.body}</main>`
   );
 
   const outDir = path.join(distDir, item.route.replace(/^\//, ''));
