@@ -39,6 +39,9 @@ const TermsPage = lazy(() =>
 const PrivacyPage = lazy(() =>
   import('./pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage }))
 );
+const BangladeshSeoPage = lazy(() =>
+  import('./pages/BangladeshSeoPage').then((m) => ({ default: m.BangladeshSeoPage }))
+);
 
 export const App: React.FC = () => {
   return (
@@ -54,6 +57,15 @@ export const App: React.FC = () => {
             <Route path="/safety" element={<SafetyPage />} />
             <Route path="/terms" element={<TermsPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
+            <Route path="/2-strangers-bd" element={<BangladeshSeoPage topic="2-strangers-bd" />} />
+            <Route
+              path="/bangladesh-stranger-chat"
+              element={<BangladeshSeoPage topic="bangladesh-stranger-chat" />}
+            />
+            <Route
+              path="/bangla-random-chat"
+              element={<BangladeshSeoPage topic="bangla-random-chat" />}
+            />
           </Routes>
 
           <VerifiedPerksModal />

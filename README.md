@@ -12,4 +12,7 @@ Two Strangers BD (`2 Strangers` / `2 Strangers BD` / `Two Strangers Bangladesh`)
 - **Verified Perks** — Meet n Greet, Matrimonial, Verification Badge, and **Chat to Earn** (bKash / Nagad payouts for Female Verified Users).
 - **Safety & Moderation** — Real-time PII filter, strike system, 30-day blocks, and reporting.
 
-Visit [Two Strangers BD](https://twostrangersbd.vercel.app/) to start chatting now.
+Visit [Two Strangers BD](https://twostrangersbd.vercel.app/) to start chatting now, or explore our guides:
+- [2 Strangers BD — Complete Guide](https://twostrangersbd.vercel.app/2-strangers-bd)
+- [Random Stranger Chat in Bangladesh](https://twostrangersbd.vercel.app/bangladesh-stranger-chat)
+- [বাংলা র‍্যান্ডম স্ট্রেঞ্জার চ্যাট (Bangla Chat)](https://twostrangersbd.vercel.app/bangla-random-chat)

@@ -181,9 +181,9 @@ const MessageRow = memo<MessageRowProps>(
 
 export const HomePage: React.FC = () => {
   usePageSeo({
-    title: 'Two Strangers: chat with a random stranger',
+    title: 'Two Strangers BD (2 Strangers) — Chat with a Random Stranger in Bangladesh',
     description:
-      'Two Strangers BD (2 Strangers): Talk to one random stranger in Bangladesh or worldwide. Instant text chat, voice & video calls, Face Verified TrueLove mode, and Chat to Earn.',
+      'Two Strangers BD (2 Strangers): Talk to one random stranger in Bangladesh or worldwide. Free instant text chat, voice messages, HD voice & video calls, 25 MB media sharing, Meet n Greet, Matrimonial & Chat to Earn.',
     path: '/',
   });
 
@@ -832,6 +832,8 @@ export const HomePage: React.FC = () => {
             <Link to="/terms" className="hover:underline">Terms</Link>
             <span>·</span>
             <Link to="/privacy" className="hover:underline">Privacy</Link>
+            <span>·</span>
+            <Link to="/2-strangers-bd" className="hover:underline">BD Guide</Link>
           </footer>
         </main>
       )}
